@@ -89,7 +89,7 @@ publish_one() {
   local name tgz; name="$(head -1 "$W/files/version.txt" | tr -d '[:space:]')"
   tgz="$W/files/$name.tar.gz"
   [ -f "$tgz" ] || { echo "swp-publish: payload $name.tar.gz missing in $in" >&2; return 1; }
-  if [ "$ANY_NAME" = 0 ] && ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.+]*-[0-9]+\.[0-9]+\.[0-9]+-[a-z0-9]+-[a-z0-9]+$'; then
+  if [ "$ANY_NAME" = 0 ] && ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.+]*-[0-9]+\.[0-9]+\.[0-9]+-([a-z][a-z0-9]*-)?(arm64|amd64|armv7|armhf|aarch64|x86_64|riscv64)$'; then
     echo "swp-publish: artifact name '$name' is not <app>-<semver>-<abi> (the GS reads the abi from it); --allow-any-name for a test artifact" >&2
     return 1
   fi
