@@ -81,6 +81,14 @@ case "$ACTION" in
     cd "$WORK"
     echo "[server] docker compose up -d (this pulls ~2-3GB on first run)"
     docker compose up -d
+    # "Started" is not ready: the gateway answers 404 until it has the login route, and the next steps
+    # of the install guide log in. Without credentials the ready route answers 401.
+    c=000
+    for _ in $(seq 60); do
+        c="$(curl -sk -o /dev/null -w '%{http_code}' -X POST https://localhost/api/management/v1/useradm/auth/login || true)"
+        [ "$c" = 401 ] && break; sleep 1
+    done
+    [ "$c" = 401 ] || { echo "[server] the login route does not answer after 60 s (last: HTTP $c)" >&2; exit 1; }
     echo "[server] up. API gateway: https://localhost (self-signed cert, vhost docker.mender.io)"
     echo "[server] next: up.sh user <email> <pass>"
     ;;
