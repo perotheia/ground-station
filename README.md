@@ -20,7 +20,7 @@ consumes (a data contract, not a code dependency).
                     |          |          |
                     +---- Mender Mgmt API + device pull ----+
                                                             v
-   colony (provision/orchestrate)  --dist/<rig> bundle-->  fleet rigs (theia)
+   colony (provision/orchestrate)  --runtime from S3---->  fleet rigs (theia)
                                                             on-device: VUCM <- UCM <- EXEC
 ```
 
@@ -34,34 +34,39 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 
 | Dir | What | Origin |
 | --- | --- | --- |
-| `mender/server/` | Mender OSS server bring-up (`up.sh` clones + composes Mender at a pinned tag; traefik + S3 route fixes) | theia `deploy/mender/server/` |
+| `docker-compose.yml` | the ground station's four services: `gs-s3` (SeaweedFS: the runtime / swp / roles / distributions / rollouts planes), `gs-api`, `colony-api`, `gs-web`; it joins the Mender server's network | NEW |
+| `api/` | `gs-api` — the FastAPI backend of the operator surface (devices, deployments, planes, rollouts, the fleet PKI signer, fleet VPN keys); see [api/README.md](api/README.md) | NEW |
+| `web/` | `gs-web` — the operator UI (a React SPA served by nginx, which proxies `/api` to `gs-api`) | NEW |
+| `tools/` | `s3-init.sh` (create the S3 planes), `operator-cert.sh` (an operator's client certificate), `swp-publish.sh` (sign + upload an application SWP), `gs.py` (scriptable client of the GS API), `mender_check.py` (ask Mender directly whether a GS action landed) | NEW |
+| `contrib/` | `mcp_gs.py` — an MCP server over the GS API; see [contrib/README.md](contrib/README.md) | NEW |
+| `mender/server/` | Mender OSS server bring-up (`up.sh` clones + composes Mender at a pinned tag, with its own secrets and gateway certificate) | theia `deploy/mender/server/` |
 | `mender/artifact/` | `build-artifact.sh` — pack a Theia release-dir into a `.mender` artifact | theia `deploy/mender/build-artifact.sh` |
 | `fleet/` | `fleet.py` — Mender Management API client (upload / deploy / status / devices / release); `campaign.sh` — direct-UCM-over-probe (self-hosted demo) | theia `deploy/vucm/` |
 | `enroll/` | `rig_enroll.py` + `tailscale_client.py` — day-0 device enrollment over com gRPC (identity + PKI + VPN auth-key) | theia `tools/rig-enroll/` |
-| `docker-compose.yml` | the ground station: Mender GW + (future) operator UX | NEW |
+| `docs/` | [INSTALL-FLEET-HOST.md](docs/INSTALL-FLEET-HOST.md) (the setup), [two-plane-ota-ops.md](docs/two-plane-ota-ops.md) (the operator's command reference), design notes and dated records | NEW |
 
 ## Bring-up
 
-    # 1. stand up the Mender GW (clones Mender OSS, composes it; ~2-3GB, opt-in)
-    mender/server/up.sh up
+Follow **[docs/INSTALL-FLEET-HOST.md](docs/INSTALL-FLEET-HOST.md)**: the Mender
+server (`mender/server/up.sh`), the secrets and the `.env` without which
+`docker-compose.yml` refuses to start, the ground station itself, the checks,
+day-to-day use (publish a runtime, enroll a rig) and removal. Operating it from
+the UI is described in the
+[wiki](https://github.com/perotheia/ground-station/wiki) (Operator Guide).
 
-    # 2. enroll a rig (day-0: identity + accept in deviceauth)
-    mender/server/enroll-rig.sh <rig-host>          # mender-client side
-    #   or, over com gRPC (richer: PKI + VPN key):
-    enroll/rig_enroll.py <rig> ...
+A campaign from the command line, without the UI:
 
-    # 3. build + push a campaign
     fleet/fleet.py release <version> <release-dir> <device-group>
     #   build-artifact.sh packs the .mender, fleet.py uploads + deploys via the API
 
 The device's on-device side (the `theia-release` Mender update module + the
-Mender->UCM handoff state-scripts) lives in the **`theia` repo** and ships in the
-runtime `.deb` — ground-station drives it remotely, it does not contain it.
+Mender->UCM handoff state-scripts) lives in the **`theia` repo** and travels with
+the S3 runtime manifest (colony installs it) — ground-station drives it remotely,
+it does not contain it.
 
-## What's next (the operator UX)
+## The operator UX
 
-`fleet.py` is the CLI today. The fleet **operator UX** (campaign planning,
-device-group targeting, rollout monitoring, health/inventory — VUCM aggregates
-UCM-version + PHM-health + SM-state into Mender inventory) is the surface this repo
-grows. v1 may lean on Mender's own GUI + `fleet.py`; a thin fleet-ops layer on top
-is the likely shape. See theia `docs/tasks/BACKLOG/repo-separation.md`.
+The operator UX is `gs-web` over `gs-api`: five views (Deployment, Fleet,
+Releases, Distributions, Rollouts; `web/src/App.jsx`). `fleet.py` remains the
+command-line client of the Mender Management API and `tools/gs.py` the scriptable
+client of the GS API. The design it was built from is kept in `docs/design/`.

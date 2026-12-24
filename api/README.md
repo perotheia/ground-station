@@ -1,47 +1,46 @@
 # ground-station — fleet operator surface
 
 The operator side of a Theia fleet: a **web UI + API** over the Mender GW (OTA
-control) and our two **distribution planes** in MinIO (the runtime + app vendoring
-catalog). This is what an operator uses day-2 — see what's enrolled, what's
-published, and roll an app version out to a fleet.
+control), colony-api (base deployments) and the ground station's own **S3 planes**
+in SeaweedFS (`gs-s3`). This is what an operator uses day-2 — see what's enrolled,
+what's published, and roll an app version out to a fleet.
 
 ```
   browser ──▶ gs-web (nginx, the SPA)  ──/api─▶  gs-api (FastAPI)
                                                    ├─▶ Mender GW Management API
                                                    │     (devices, deployments, artifacts)
-                                                   └─▶ MinIO planes
+                                                   ├─▶ colony-api
+                                                   │     (provision / orchestrate / cleanup)
+                                                   └─▶ gs-s3 planes
                                                          theia-runtime/<ver>-<distro>/
-                                                         theia-apps/user-software/<fleet>/<app>/<ver>/
+                                                         theia-swp/user-software/<fleet>/<app>/<ver>/
 ```
 
-## The three views
+## The views
 
-- **Fleet** — every enrolled device (Mender inventory): hardware-class fleet,
-  group, the running artifact, and Theia's own health / SM-state / UCM-version
-  inventory once the rig reports it. Click a row for the full attribute set.
-- **Deployments** — the OTA rollout history with live status + a per-status
-  rollout bar (Mender deployment statistics).
-- **Vendoring** — the Theia superpower over a vanilla Mender UI: the two
-  distribution planes. The **app plane** lists published app versions per fleet
-  with one-click **Upload to GW** / **Deploy to <fleet>** (pull the .mender from
-  the plane → upload to Mender → create a deployment to the fleet group). The
-  **runtime plane** lists published platform releases (ABI-qualified per distro) —
-  what colony factory-installs.
+The left rail of the UI (`web/src/App.jsx`): **Deployment** (the landing view),
+**Fleet**, **Releases**, **Distributions**, **Rollouts**. The
+[wiki](https://github.com/perotheia/ground-station/wiki) says what each is for
+and walks through a deployment (Operator Guide).
 
 ## Run
 
-The Mender GW must be up first (`mender/server/up.sh up`) — it owns the `mender`
-docker network this stack joins.
+Follow [docs/INSTALL-FLEET-HOST.md](../docs/INSTALL-FLEET-HOST.md). The Mender GW
+must be up first (`mender/server/up.sh up`): it owns the docker network this
+stack joins. `docker compose` refuses to start until `.env` sets `MENDER_TOKEN`
+(a Mender PAT), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `GS_API_KEY`, `COLONY_API_KEY`,
+`GS_COM_AGGREGATOR`, `MENDER_CA_PATH`, `MENDER_GATEWAY_IP`, `SSH_KEY`,
+`GS_PKI_PATH` and `THEIA_S3_ENDPOINT`; the install document writes that file.
 
 ```sh
-cp .env.example .env          # fill MENDER_TOKEN (a Mender PAT)
-docker compose up -d --build  # gs-minio + gs-api + gs-web
-# UI on http://<host>:8088
+docker compose up -d --build  # gs-s3 + gs-api + colony-api + gs-web
+# UI on http://<GS_BIND>:8088  (GS_BIND defaults to 127.0.0.1)
 ```
 
-`gs-api` holds the Mender token + MinIO creds; the browser never sees them (it
-talks to `gs-web`, which proxies `/api` to `gs-api`). API docs at `/api`'s
-OpenAPI: `http://<host>:8088/api/docs` (via the proxy) or `:8080/docs` direct.
+`gs-api` holds the Mender token + the S3 credentials; the browser never sees them
+(it talks to `gs-web`, which proxies `/api` to `gs-api` and adds the API key).
+`gs-api` publishes no port on the host, and every route except `GET /api/health`
+answers `401` without the `X-GS-Key` header.
 
 ## Extending (monitoring + goodies)
 

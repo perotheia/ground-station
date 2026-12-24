@@ -1,6 +1,6 @@
 # Two-plane OTA — operator command reference
 
-> **Status:** validated (prototype proven end-to-end on taycann) · **Scope:** the
+> **Status:** validated (prototype proven end-to-end on a rig) · **Scope:** the
 > day-1/2/3 update flow for a Theia rig — runtime provision, base, and app SWP —
 > across the CLI (`theia`), the GS web UI, and the Mender/colony APIs.
 > **Design:** theia `docs/design/two-plane-ota.md`.
@@ -138,8 +138,9 @@ theia deploy status [device]             # the Action History, both planes
 theia target list|pin|unpin|delete|clear # manage a device / clear history
 tdb info                                 # host + build facts + the running release
 ```
-Env for the GS verbs: `$THEIA_GS_URL` (default `http://10.0.0.99:8090`),
-`$THEIA_GS_KEY` (mutating routes).
+Env for the GS verbs: `$THEIA_GS_URL`, the ground station's web address
+(`http://<gs-host>:8088`; set it, the built-in default is one site's address), and
+`$THEIA_GS_KEY` (the API key; not needed through `gs-web`, which adds it).
 
 ---
 

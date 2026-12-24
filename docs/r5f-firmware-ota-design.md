@@ -41,18 +41,18 @@ Coexistence with the app SWP: a firmware deployment and an app deployment never 
 (Mender runs one deployment per device; the GS also refuses to create a second while one is pending).
 
 ## Builder
-chariot / pascal's Zephyr build (`ibnHatab/zephyr` ai64, ArduPilot branch ai64) produces the ELF; a small
+chariot's Zephyr build (`<account>/zephyr` ai64, ArduPilot branch ai64) produces the ELF; a small
 `theia release-fw` (or a script in the firmware repo) writes `fw.json` + the Mender artifact with
 `mender-artifact write module-image -T theia-fw`, signs it, uploads like a SWP. No keys inside (no-keys gate).
 
 ## Tests (when built)
 `test_fw_module.sh` with a fake sysfs remoteproc + fake rpmsg tty: F1 commit, F1 gate miss -> rollback to the
 old link, wrong core refused, sha mismatch refused, F2 without "allow reboot" refused, rollback failure reported.
-Live (bench, pascal present): F1 ELF swap A -> B -> rollback on a bad ELF (one that never sends a heartbeat).
+Live (bench, the firmware's owner present): F1 ELF swap A -> B -> rollback on a bad ELF (one that never sends a heartbeat).
 
-## Open (the user / pascal)
+## Open (for the owners)
 1. The heartbeat source for the gate: MAVLink HEARTBEAT (ArduRover) is natural; a Zephyr-level rpmsg ping
    would make the gate independent of ArduPilot.
-2. Who may hold `/dev/ttyRPMSG0` in normal operation (the WC MavLink node vs pascal's tools) — the gate needs a
+2. Who may hold `/dev/ttyRPMSG0` in normal operation (the WC MavLink node vs the firmware owner's tools) — the gate needs a
    short exclusive window.
 3. Whether F2 is ever wanted over the air, or only on the bench.

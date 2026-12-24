@@ -1,5 +1,10 @@
 # Theia Ground Station — Operator UX Design
 
+> **Design record, not a description of today's UI.** Built since, as `web/src` shows: the five
+> views Deployment, Fleet, Releases, Distributions, Rollouts (`web/src/views/`; there is no `Devices.jsx` or
+> `Vendoring.jsx`). Section 4's "Connect Device" is not in the UI: a board comes in through **Add device**
+> (`web/src/components/AddDeviceModal.jsx`).
+
 > **Status:** design / backlog · **Scope:** day-2 fleet-operator surface for the
 > Theia OTA stack (colony + Mender + S3 planes). Cross-checked against
 > Kynetics **Update Factory** (UF) — whose view model maps almost 1:1 onto our

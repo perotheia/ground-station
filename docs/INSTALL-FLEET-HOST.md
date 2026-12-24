@@ -1,7 +1,12 @@
-# Ground station + provisioning server on a fleet host (as installed on panzer, 2026-11-19)
+# Ground station + provisioning server on a fleet host (as installed on 2026-11-19)
 
 One directory (`~/fleet`), two compose projects (`fleet-mender`, `fleet-gs`), every image pinned, every secret
 generated on the host into `~/fleet/secrets` (0700), nothing in git. Remove it all with the last section.
+
+**What must be true of the network:** `gs-web` adds the API key to every `/api` call it proxies
+(`web/nginx.conf.template`), so whoever can reach the web port can deploy to the fleet without a key. That is why
+`docker-compose.yml` binds that port to `GS_BIND`, by default the local address `127.0.0.1`: set it to the host's
+fleet-tailnet address, never `0.0.0.0`.
 
 ## What runs
 | project | services | ports |
@@ -85,9 +90,11 @@ key; `https://docker.mender.io/theia-runtime/` (resolved to `$TS_IP`, `--cacert 
   (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
   Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
 - **Operator certificate** (supervisor-gui, rtdb): `GS=http://$TS_IP:8088 tools/operator-cert.sh <name>`.
-- **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (docs/ota-campaign-2026-11-19.md).
-- Rig classes: Debian rigs get everything; opkg rigs (TI Arago) are base plane only: no Mender client (the route
-  is meta-mender in a TI Yocto build), reported as named skips.
+- **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (`tools/swp-publish.sh`; the
+  commands are in `docs/two-plane-ota-ops.md`).
+- Rig classes: Debian rigs get everything; opkg rigs (TI Arago) get the Mender client too, from a pinned
+  cross-built tarball in the S3 runtime plane (colony `docs/mender-opkg.md`); what they skip (the apt OS packages,
+  the etcd package) is reported as named skips.
 
 ## Remove
 ```sh

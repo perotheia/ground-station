@@ -1,5 +1,9 @@
 # Theia Ground Station — Operator UX Implementation Plan
 
+> **Design record: an implementation plan, not a description of today's UI.** Of the views it names,
+> `web/src/views/` has today `Fleet.jsx` and `Releases.jsx` (planned here out of `Devices.jsx` and
+> `Vendoring.jsx`), `Deployments.jsx` and `Rollout.jsx`.
+
 > Companion to [gs-ux-design.md](gs-ux-design.md). Phased, each phase ends at a
 > **▣ CHECKPOINT** the operator can verify before the next phase starts. The
 > riskiest seam — **GS ↔ Mender** (API-registered devices reflecting in Mender
