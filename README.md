@@ -59,8 +59,8 @@ A campaign from the command line, without the UI:
     fleet/fleet.py release <version> <release-dir> <device-group>
     #   build-artifact.sh packs the .mender, fleet.py uploads + deploys via the API
 
-The device's on-device side (the `theia-release` Mender update module + the
-Mender->UCM handoff state-scripts) lives in the **`theia` repo** and travels with
+The device's on-device side (the `theia-release` and `theia-swp` Mender update
+modules, which call `theia-update` of the runtime) lives in the **`theia` repo** and travels with
 the S3 runtime manifest (colony installs it) — ground-station drives it remotely,
 it does not contain it.
 
