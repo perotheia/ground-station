@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react'
 import { deviceLabel } from '../device'
 import { api } from '../api'
+import { segments } from '../segments'
 import { usePoll, useDeploymentDevices } from '../App'
 import { Rollout } from './Rollout'
 import { SignedBadge, requirementText } from './Releases'
@@ -14,16 +15,11 @@ import { SignedBadge, requirementText } from './Releases'
 
 function bar(stats) {
   if (!stats) return null
-  const total = Object.values(stats).reduce((a, b) => a + b, 0) || 1
-  const seg = [['success', '#4CAF50'], ['downloading', '#1E88E5'], ['installing', '#42A5F5'],
-               ['pending', '#FFC107'], ['failure', '#E57373']]
   return (
     <div className="flex h-2 w-40 overflow-hidden rounded bg-ink">
-      {seg.map(([k, c]) => {
-        const v = stats[k] || 0
-        if (!v) return null
-        return <div key={k} style={{ width: `${(v / total) * 100}%`, background: c }} title={`${k}: ${v}`} />
-      })}
+      {segments(stats).map((s) => (
+        <div key={s.kind} style={{ width: `${s.share * 100}%`, background: s.color }} title={s.title} />
+      ))}
     </div>
   )
 }

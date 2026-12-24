@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { api } from '../api'
 import { whenShort, zone } from '../time'
+import { segments } from '../segments'
 import { usePoll } from '../App'
 import { Rollout } from './Rollout'
 
@@ -28,23 +29,11 @@ function PlaneBadge({ authority }) {
 // a compact rollout bar from Mender's per-status statistics
 function RolloutBar({ stats }) {
   if (!stats) return null
-  const total = Object.values(stats).reduce((a, b) => a + b, 0) || 1
-  const seg = [
-    ['success', 'bg-emerald-500'],
-    ['downloading', 'bg-sky-500'],
-    ['installing', 'bg-sky-400'],
-    ['rebooting', 'bg-sky-300'],
-    ['pending', 'bg-amber-500'],
-    ['failure', 'bg-red-500'],
-    ['noartifact', 'bg-slate-600'],
-  ]
   return (
     <div className="flex h-2 w-40 overflow-hidden rounded bg-ink">
-      {seg.map(([k, c]) => {
-        const v = stats[k] || 0
-        if (!v) return null
-        return <div key={k} className={c} style={{ width: `${(v / total) * 100}%` }} title={`${k}: ${v}`} />
-      })}
+      {segments(stats).map((s) => (
+        <div key={s.kind} style={{ width: `${s.share * 100}%`, background: s.color }} title={s.title} />
+      ))}
     </div>
   )
 }
