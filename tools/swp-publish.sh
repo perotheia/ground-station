@@ -113,9 +113,16 @@ PY
   fi
   local parts=(--file "/w/files/$name.tar.gz" --file /w/files/version.txt)
   [ -f "$W/files/machines.json" ] && parts+=(--file /w/files/machines.json)
-  local meta=()
-  if [ -n "$rt" ]; then
-    printf '{"requires_runtime": "%s"}\n' "$rt" > "$W/meta.json"; meta=(--meta-data /w/meta.json)
+  local meta=() together=""
+  if [ -f "$W/payload/app.json" ] && python3 -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get("together") is not True)' "$W/payload/app.json"; then
+    # one of several boards' packages: Mender asks this script before the commit (theia: tools/theia.py TOGETHER_SCRIPT)
+    together=', "together": true'
+    printf '#!/bin/sh\nexec /opt/theia/bin/theia-update hold\n' > "$W/ArtifactCommit_Enter_01_theia"
+    chmod 755 "$W/ArtifactCommit_Enter_01_theia"; parts+=(--script /w/ArtifactCommit_Enter_01_theia)
+    echo "   together: a board keeps it only when all boards of the update run theirs"
+  fi
+  if [ -n "$rt$together" ]; then
+    printf '{"requires_runtime": "%s"%s}\n' "$rt" "$together" > "$W/meta.json"; meta=(--meta-data /w/meta.json)
   fi
   local sign=() suffix=""
   if [ "$UNSIGNED" = 0 ]; then
