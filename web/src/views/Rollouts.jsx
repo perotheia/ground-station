@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react'
+import { deviceLabel } from '../device'
 import { api } from '../api'
 import { usePoll, useDeploymentDevices } from '../App'
 import { Rollout } from './Rollout'
@@ -290,9 +291,9 @@ function AppRolloutDialog({ onClose, onCreated }) {
               <label key={d.mender_id} className="flex items-center gap-2 px-2 py-1.5 text-sm cursor-pointer"
                      data-testid={`ro-dev-${d.name}`}>
                 <input type="checkbox" checked={picked.includes(d.mender_id)} onChange={() => toggle(d.mender_id)} />
-                <span className="font-medium">{d.name}</span>
-                <span className="text-xs text-muted font-mono" title={d.mender_id}>
-                  {d.mac || d.mender_id.slice(0, 8)} · has {d.artifact || '—'} · base {d.base_version || '—'}
+                <span className="font-medium font-mono whitespace-nowrap">{deviceLabel(d)}</span>
+                <span className="text-xs text-muted font-mono">
+                  has {d.artifact || '—'} · base {d.base_version || '—'}
                 </span>
                 {mm && <span className="ml-auto badge bg-amber-500/15 text-amber-300"
                              data-testid={`ro-mismatch-${d.name}`}>{mm}</span>}

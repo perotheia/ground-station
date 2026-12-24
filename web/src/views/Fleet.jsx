@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react'
+import { deviceLabel, rowId, canDeployRuntime } from '../device'
 import { api } from '../api'
 import { usePoll, useSerialPoll } from '../App'
 import { AddDeviceModal } from '../components/AddDeviceModal'
@@ -123,7 +124,7 @@ function Timeline({ device, onClose }) {
     <div className="fixed inset-0 bg-black/40 flex justify-end z-50" onClick={onClose}>
       <div className="card w-[34rem] h-full p-4 overflow-auto rounded-none" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 mb-1">
-          <h3 className="font-semibold">{device.name}</h3>
+          <h3 className="font-semibold">{deviceLabel(device)}</h3>
           <SourceBadge s={device.source} />
           <ComBadge com={device.com} />
           <button className="btn-ghost ml-auto" onClick={onClose}>Close</button>
@@ -243,7 +244,7 @@ function DeployRuntimeDialog({ device, onClose }) {
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[28rem] p-5" data-testid="deploy-runtime" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
-          <h3 className="font-medium flex-1" style={{ color: '#4A90E2' }}>Deploy runtime on {device.name}</h3>
+          <h3 className="font-medium flex-1" style={{ color: '#4A90E2' }}>Deploy runtime on {deviceLabel(device)}</h3>
           <button className="text-slate-400 hover:text-slate-200" onClick={onClose}>✕</button>
         </div>
         <div className="text-xs text-muted mb-2">
@@ -276,7 +277,7 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
       <td className="cell" onClick={(e) => e.stopPropagation()}>
         {d.mender_id && <input type="checkbox" checked={checked} onChange={(e) => onCheck(d.mender_id, e.target.checked)} />}
       </td>
-      <td className="cell font-mono text-xs" onClick={() => onSelect(d)}>{d.name}</td>
+      <td className="cell font-mono text-xs" onClick={() => onSelect(d)}>{deviceLabel(d)}</td>
       <td className="cell" onClick={() => onSelect(d)}><SourceBadge s={d.source} /></td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.role || '—'}
         {d.rig_class && <span className="block text-[10px] text-muted">{d.rig_class}</span>}</td>
@@ -296,9 +297,9 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
           <button className="btn-ghost text-[11px] px-2 py-0.5 mr-1" onClick={() => openRun(activeRun)}
                   data-testid={`open-run-${d.name}`}>running — open</button>
         )}
-        <button className="btn text-[11px] px-2 py-1" disabled={!!activeRun}
+        {canDeployRuntime(d) && <button className="btn text-[11px] px-2 py-1" disabled={!!activeRun}
                 title={activeRun ? 'a run is active on this device' : 'deploy a runtime version on this device'}
-                onClick={() => onDeploy(d)} data-testid={`deploy-${d.name}`}>Deploy runtime</button>
+                onClick={() => onDeploy(d)} data-testid={`deploy-${d.name}`}>Deploy runtime</button>}
       </td>
     </tr>
   )
@@ -391,11 +392,11 @@ export function Fleet() {
   }, [data, mdata, groupBy, authFilter])
 
   const renderRows = (list) => list.map((d) => (
-    <DeviceRow key={d.name} d={d} groups={groups} onSelect={setSelected} reload={reload}
+    <DeviceRow key={rowId(d)} d={d} groups={groups} onSelect={setSelected} reload={reload}
                checked={!!checked[d.mender_id]} onCheck={onCheck}
                activeRun={activeRunOf(d)} onDeploy={setDeployFor} />
   ))
-  const selDev = selected && (devices.find((d) => d.name === selected.name) || selected)
+  const selDev = selected && (devices.find((d) => rowId(d) === rowId(selected)) || selected)
 
   return (
     <div className="pane h-full">

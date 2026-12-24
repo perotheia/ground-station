@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react'
+import { deviceLabel } from '../device'
 import { api } from '../api'
 import { usePoll, useDeploymentDevices } from '../App'
 import { AddDeviceModal } from '../components/AddDeviceModal'
@@ -54,7 +55,7 @@ function CleanupDialog({ device, onClose, onRun }) {
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[28rem] p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
-          <h3 className="font-medium flex-1" style={{ color: '#E57373' }}>Cleanup {device.name || device.id?.slice(0, 12)}</h3>
+          <h3 className="font-medium flex-1" style={{ color: '#E57373' }}>Cleanup {deviceLabel(device)}</h3>
           <button className="text-slate-400 hover:text-slate-200" onClick={onClose}>✕</button>
         </div>
         <div className="text-xs text-muted mb-2">Remove the selected layers (the device stays enrolled):</div>
@@ -130,13 +131,13 @@ function Targets({ sel, setSel, onAssigned }) {
               <tr key={d.id} onClick={() => setSel(sel === d.id ? null : d.id)}
                   className={`cursor-pointer hover:bg-edge/20 ${sel === d.id ? 'row-sel' : ''}`}
                   title={sel === d.id ? 'click again to clear the filter' : 'filter Action History to this target'}>
-                <td className="cell font-mono text-xs">{d.name || d.id.slice(0, 10)}</td>
+                <td className="cell font-mono text-xs">{deviceLabel(d)}</td>
                 <td className="cell text-xs text-muted">{d.base_version || '—'}</td>
                 <td className="cell text-xs text-muted">{d.artifact || '—'}</td>
                 <td className="cell"><StatusDot s={d.connected} why={d.observability_error} /></td>
                 <td className="cell text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                   {confirm === `del:${d.id}`
-                    ? <RowConfirm label="delete" onYes={() => del(d)} onNo={() => setConfirm(null)} />
+                    ? <RowConfirm label={`delete ${deviceLabel(d)}`} onYes={() => del(d)} onNo={() => setConfirm(null)} />
                     : busy === d.id ? <span className="text-muted text-xs">…</span>
                     : <span className="inline-flex gap-0.5">
                         <button className="icon-btn" title={d.pinned ? 'unpin' : 'pin (guard from delete)'}
@@ -185,7 +186,7 @@ function TargetDetails({ dev }) {
   )
   return (
     <div className="border-t border-edge bg-sidebar/30 p-3 text-xs">
-      <div className="font-semibold text-slate-100 mb-1">{dev.name || dev.id.slice(0, 12)}</div>
+      <div className="font-semibold text-slate-100 mb-1">{deviceLabel(dev)}</div>
       <div className="space-y-1">
         <Kv k="Controller Id" v={dev.id} mono />
         <Kv k="Fleet (type)" v={dev.fleet} />
@@ -522,7 +523,7 @@ function DeployDistDialog({ dist, devices, onClose, onDone }) {
                 <select className="input flex-1 text-sm" value={assign[r.role] || ''}
                         onChange={(e) => setAssign({ ...assign, [r.role]: e.target.value })}>
                   <option value="">— pick a {r.abi} machine —</option>
-                  {compatible.map((d) => <option key={d.id} value={d.id}>{d.name || d.id.slice(0, 12)} ({devAbi(d) || '?'})</option>)}
+                  {compatible.map((d) => <option key={d.id} value={d.id}>{deviceLabel(d)} ({devAbi(d) || '?'})</option>)}
                 </select>
               </div>
             )
@@ -555,7 +556,7 @@ export function Deployment() {
       try {
         const res = await api.deployDistribution({ name: selDist.name, version: selDist.version,
           assignments: [{ role: roles[0].role, device_id: target.id }] })
-        setMsg(`deployed ${selDist.name}:${selDist.version} → ${target.name} — progress in Action History`)
+        setMsg(`deployed ${selDist.name}:${selDist.version} → ${deviceLabel(target)} — progress in Action History`)
       } catch (e) { setMsg(`deploy: ${e.message}`) }
       return
     }
@@ -568,7 +569,7 @@ export function Deployment() {
       <div className="flex items-center gap-3 text-sm">
         <span className="text-muted">Distribution:</span>
         <span className="font-mono text-slate-200">{selDist ? `${selDist.name} ${selDist.version} /${selDist.arity || selDist.roles?.length}` : '— select —'}</span>
-        {target && <span className="text-muted">→ <span className="text-slate-200">{target.name}</span></span>}
+        {target && <span className="text-muted">→ <span className="text-slate-200">{deviceLabel(target)}</span></span>}
         <button className="btn ml-auto" disabled={!selDist} title={!selDist ? 'select a distribution' : ''}
                 onClick={onDeployClick}>Deploy →</button>
       </div>

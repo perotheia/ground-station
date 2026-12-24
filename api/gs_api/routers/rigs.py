@@ -890,7 +890,8 @@ def fleet(response: Response, com: bool = True) -> list:
         prov = _last(runs, "provision", ok=True)
         pextra = (prov or {}).get("extra") or {}
         rows.append({
-            "name": name, "source": "mender+colony", "mender_id": a.get("id"),
+            "name": name, "own_name": attrs.get("name") or ident,   # null: only a host name, which others share
+            "source": "mender+colony", "mender_id": a.get("id"),
             "auth_status": a.get("status"),
             # what tells two devices of one host name apart (images of one build share it)
             "mac": (idd.get("mac") if isinstance(idd, dict) else None) or attrs.get("mac"),

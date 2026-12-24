@@ -234,6 +234,7 @@ def test_devices_of_one_name_are_told_apart(wire, mender, colony):
     c = wire()
     rows = {r["mender_id"]: r for r in c.get("/api/fleet?com=false", headers=KEY).json()}
     assert (rows[one]["mac"], rows[two]["mac"]) == ("02:00:00:00:00:01", "02:00:00:00:00:02")
+    assert rows[AI64_ID]["own_name"] == "ai64-proto"
     n = len(mender.created_deployments)
     r = _roll(c, "wc-0.1.0-trixie-arm64", ["qemux86-64"])
     assert r.status_code == 422 and "2 devices have this name" in r.json()["detail"], r.text
