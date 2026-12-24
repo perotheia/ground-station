@@ -76,6 +76,7 @@ function useRolloutPoll(depId) {
 const OUTCOME_STYLE = {
   success: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
   rolled_back: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+  refused: 'border-red-500/40 bg-red-500/10 text-red-300',
   failure: 'border-red-500/40 bg-red-500/10 text-red-300',
   aborted: 'border-red-500/40 bg-red-500/10 text-red-300',
   in_progress: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
@@ -84,6 +85,7 @@ const OUTCOME_STYLE = {
 // one device: success | rolled back to X | failure | aborted | its live Mender status
 export function deviceOutcomeText(d) {
   if (d.outcome === 'rolled_back') return `rolled back to ${d.rolled_back_to}`
+  if (d.outcome === 'refused') return `refused: still on ${d.still_on}`
   if (d.outcome === 'in_progress') return d.status
   return d.outcome
 }
@@ -94,6 +96,7 @@ function overallText(o) {
     const to = [...new Set((o.devices || []).map((d) => d.rolled_back_to).filter(Boolean))]
     return `rolled back to ${to.join(', ')}`
   }
+  if (o.outcome === 'refused') return 'refused: nothing was changed on the board'
   if (o.outcome === 'success') return 'success: committed on every device'
   if (o.outcome === 'in_progress') return 'in progress'
   return o.outcome

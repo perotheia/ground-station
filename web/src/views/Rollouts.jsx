@@ -31,7 +31,8 @@ function deviceOutcome(devs, fallback) {
   if (!devs || devs.length === 0) return fallback || '—'
   const by = {}
   for (const x of devs) {
-    const t = x.rolled_back_to ? `${x.status}: rolled back to ${x.rolled_back_to}` : (x.status || '?')
+    const t = x.rolled_back_to ? `${x.status}: rolled back to ${x.rolled_back_to}`
+      : x.still_on ? `refused: still on ${x.still_on}` : (x.status || '?')
     by[t] = (by[t] || 0) + 1
   }
   const parts = Object.entries(by)

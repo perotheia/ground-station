@@ -410,6 +410,7 @@ function ActionHistory({ targetName, targetId }) {
                       {live && <span className="inline-block w-1.5 h-1.5 rounded-full mr-1 animate-pulse" style={{ background: lc.color }} />}
                       {lc.text}
                       {rb && <span className="block text-[10px]" data-testid="rolled-back">rolled back to {rb}</span>}
+                      {mine?.still_on && <span className="block text-[10px]" data-testid="refused">refused: still on {mine.still_on}</span>}
                     </td>
                     <td className="cell text-right"><CancelBtn live={live} onCancel={() => cancel(d)} /></td>
                   </tr>

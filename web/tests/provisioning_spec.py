@@ -260,6 +260,8 @@ def run(env):
         expect(dlg.locator("select[name=runtime_version]")).to_be_visible(timeout=10000)
         opts = dlg.locator("select[name=runtime_version] option").all_inner_texts()
         check("runtime versions from the runtime plane (one per version)", len(opts) == 2 and opts[0].startswith("0.3.0"), opts)
+        check("a runtime this colony refuses is marked and cannot be chosen",
+              "too old" in opts[1] and dlg.locator("option[disabled]").count() == 1 and "too old" not in opts[0], opts)
         shot(page, "deploy-runtime-dialog")
         dlg.get_by_role("button", name="Deploy →").click()
         expect(page.get_by_test_id("run-drawer")).to_be_visible(timeout=10000)

@@ -230,6 +230,16 @@ def rolled_back_to(log: str) -> str | None:
     return hit.group(1) if hit else None
 
 
+# theia-update refused it before anything was changed: "nothing to take back: the board still runs releases/<rel>"
+_STILL_RE = re.compile(r"theia-update: nothing to take back: the board still runs (?:releases/)?(\S+)")
+
+
+def still_on(log: str) -> str | None:
+    """The release a device never left, when it refused the update (None if it did not)."""
+    hit = _STILL_RE.search(log or "")
+    return hit.group(1) if hit else None
+
+
 # device-log lines that say nothing about WHY an update failed
 _LOG_NOISE = ("Sending status update", "Running mender-update", "Deployment with ID",
               "Installing artifact", "theia-swp: no ", "supervisor restarted")
@@ -257,7 +267,7 @@ def deployment_device_list(m, dep_id: str, dep_status: str | None = None) -> lis
     (`dep_status`, read before this call). That all rows are ended is not enough: Mender lists a device only
     when it has asked, so the second of two devices may still be missing.
     A FAILED device with a log also gets `rolled_back_to` (the release theia-swp
-    restored) and `reason` (the last meaningful log lines, redacted), read once from its log."""
+    restored), `still_on` (it refused the update and never left that one) and `reason` (the last meaningful log lines, redacted), read once from its log."""
     hit = _device_list_cache.get(dep_id)
     if hit is not None:
         return hit
@@ -268,6 +278,7 @@ def deployment_device_list(m, dep_id: str, dep_status: str | None = None) -> lis
             try:
                 log = m.deployment_device_log(dep_id, r.get("id"))
                 r["rolled_back_to"] = rolled_back_to(log)
+                r["still_on"] = still_on(log)
                 r["reason"] = failure_lines(log)
             except Exception:  # noqa: BLE001
                 complete = False          # read the log again next time
@@ -310,12 +321,12 @@ _ROLLOUT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,99}$")
 
 
 def _device_outcome(r: dict) -> str:
-    """success | rolled_back | failure | aborted | in_progress, for one device row."""
+    """success | rolled_back | refused | failure | aborted | in_progress, for one device row."""
     st = r.get("status") or "pending"
     if st in ("success", "already-installed"):
         return "success"
     if st == "failure":
-        return "rolled_back" if r.get("rolled_back_to") else "failure"
+        return "rolled_back" if r.get("rolled_back_to") else "refused" if r.get("still_on") else "failure"
     if st == "aborted":
         return "aborted"
     if st in ("noartifact", "decommissioned"):
@@ -442,6 +453,7 @@ def deployment_outcome(dep_id: str) -> dict:
         st = r.get("status") or "pending"
         devs.append({"id": r.get("id"), "name": names.get(r.get("id"), r.get("id")), "status": st,
                      "outcome": _device_outcome(r), "rolled_back_to": r.get("rolled_back_to"),
+                     "still_on": r.get("still_on"),
                      "reason": r.get("reason") or [], "started": r.get("started"),
                      "finished": r.get("finished")})
     outs = [d["outcome"] for d in devs]
@@ -456,6 +468,8 @@ def deployment_outcome(dep_id: str) -> dict:
         overall = "failure"
     elif "rolled_back" in outs:
         overall = "rolled_back"
+    elif "refused" in outs:
+        overall = "refused"
     else:
         overall = outs[0]
     stats = dep.get("statistics") or {}

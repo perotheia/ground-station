@@ -189,7 +189,7 @@ def test_rollout_outcome_rolled_back(wire, mender):
     o = outcome()                         # the device has not checked in yet: pending, from the target list
     assert o["outcome"] == "in_progress" and o["final"] is False
     assert o["devices"] == [{"id": AI64_ID, "name": "ai64-proto", "status": "pending", "outcome": "in_progress",
-                             "rolled_back_to": None, "reason": [], "started": None, "finished": None}]
+                             "rolled_back_to": None, "still_on": None, "reason": [], "started": None, "finished": None}]
     mender.report(dep, AI64_ID, "installing")
     o = outcome()
     assert o["devices"][0]["status"] == "installing" and o["final"] is False
@@ -290,11 +290,18 @@ def test_the_same_rollout_again_has_a_name_of_its_own(wire, mender, monkeypatch)
 
 def test_what_theia_update_says_is_shown():
     """The words of the board's theia-update (0.3.3), as a rig's Mender log had them on 2026-12-24."""
-    from gs_api.routers.deployments import failure_lines, rolled_back_to
+    from gs_api.routers.deployments import _device_outcome, failure_lines, rolled_back_to, still_on
     said = "2026-12-24 22:31:20.1 +0000 UTC info: Update Module output ({}): theia-update: {}\n"
     refused = said.format("stderr", "REFUSED: 'greeter' would not start: bin/greeter is not in the release") + said.format(
         "stdout", "nothing to take back: the board still runs releases/runtime-0.3.3-amd64")
-    assert rolled_back_to(refused) is None
+    assert rolled_back_to(refused) is None and still_on(refused) == "runtime-0.3.3-amd64"
     assert failure_lines(refused) == ["error: theia-update: REFUSED: 'greeter' would not start: bin/greeter is not in the release"]
+    assert _device_outcome({"status": "failure", "still_on": still_on(refused)}) == "refused"
+    assert still_on(ROLLBACK_LOG) is None
     cut = said.format("stdout", "ROLLBACK current -> releases/services-0.2.0-amd64 (the update stopped at 'checking')")
     assert rolled_back_to(cut) == "services-0.2.0-amd64" and "stopped at 'checking'" in failure_lines(cut)[0]
+
+
+def test_runtimes_from_before_theia_update_are_marked():
+    from gs_api.routers.planes import too_old
+    assert [too_old(v) for v in ("0.3.2-amd64", "0.3.3-amd64", "0.10.0", "1.0.0", "dev", "")] == [True, False, False, False, False, False]

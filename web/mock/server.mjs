@@ -401,7 +401,7 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/planes/runtime') return send(res, 200, { plane: 'runtime', releases: [
       { plane: 'runtime', version: '0.3.0', distro: 'trixie-arm64', key: '0.3.0-trixie-arm64' },
       { plane: 'runtime', version: '0.3.0', distro: 'kirkstone-armv7', key: '0.3.0-kirkstone-armv7' },
-      { plane: 'runtime', version: '0.2.1', distro: 'trixie-arm64', key: '0.2.1-trixie-arm64' },
+      { plane: 'runtime', version: '0.2.1', distro: 'trixie-arm64', key: '0.2.1-trixie-arm64', too_old: true },
     ] })
     if (p === '/api/planes/apps') return send(res, 200, { tree: {} })
     if (p === '/api/planes/distributions') return send(res, 200, { distributions: [] })

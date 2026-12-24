@@ -829,11 +829,11 @@ def device_timeline(device_id: str) -> dict:
                     # THIS device's outcome in the deployment (success / failure /
                     # ...), not the deployment's own `finished`.
                     dst = mine.get("status") or d.get("status") or "?"
-                    rb = mine.get("rolled_back_to")
+                    rb, on = mine.get("rolled_back_to"), mine.get("still_on")
                     events.append({
                         "authority": "app", "kind": "deployment",
                         "title": d.get("name") or d.get("artifact_name") or d.get("id"),
-                        "detail": (f"{dst}: rolled back to {rb}" if rb else dst),
+                        "detail": (f"{dst}: rolled back to {rb}" if rb else f"refused: still on {on}" if on else dst),
                         "ts": mine.get("created") or d.get("created"), "status": dst,
                         "rolled_back_to": rb, "has_log": bool(mine.get("log")),
                         "id": d.get("id"),

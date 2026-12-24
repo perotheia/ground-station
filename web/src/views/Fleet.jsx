@@ -222,13 +222,13 @@ function DeployRuntimeDialog({ device, onClose }) {
       // one entry per version, listing the distros it is built for.
       const by = new Map()
       for (const r of (d?.releases || []).filter((x) => !x._error && x.version)) {
-        if (!by.has(r.version)) by.set(r.version, [])
-        if (r.distro) by.get(r.version).push(r.distro)
+        if (!by.has(r.version)) by.set(r.version, { distros: [], tooOld: !!r.too_old })
+        if (r.distro) by.get(r.version).distros.push(r.distro)
       }
-      const list = [...by.entries()].map(([version, distros]) => ({ version, distros }))
+      const list = [...by.entries()].map(([version, v]) => ({ version, ...v }))
         .sort((a, b) => b.version.localeCompare(a.version, undefined, { numeric: true }))
       setVersions(list)
-      setVer(list[0]?.version || '')
+      setVer(list.find((v) => !v.tooOld)?.version || '')
     }).catch((e) => setLoadErr(e.message))
   }, [])
   const deploy = async () => {
@@ -257,7 +257,7 @@ function DeployRuntimeDialog({ device, onClose }) {
         {versions && versions.length > 0 && (
           <select className="input w-full text-sm mb-3" name="runtime_version" value={ver} onChange={(e) => setVer(e.target.value)}>
             {versions.map((v) => (
-              <option key={v.version} value={v.version}>{v.version}{v.distros.length ? `  (${v.distros.join(', ')})` : ''}</option>
+              <option key={v.version} value={v.version} disabled={v.tooOld}>{v.version}{v.distros.length ? `  (${v.distros.join(', ')})` : ''}{v.tooOld ? '  too old for this ground station' : ''}</option>
             ))}
           </select>
         )}

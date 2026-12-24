@@ -16,6 +16,7 @@ creates a deployment to the app's fleet. That's the operator's one-click
 """
 from __future__ import annotations
 
+import re
 import tempfile
 from pathlib import Path
 
@@ -86,6 +87,17 @@ def _device_base_version(m, device_id: str) -> str | None:
     return None
 
 
+# What this ground station's colony takes: its boards are updated by theia-update, which came with 0.3.3 (colony
+# itself looks into the runtime and refuses; this is only for the list).
+_OLDEST_RUNTIME = (0, 3, 3)
+
+
+def too_old(version: str) -> bool:
+    """A numbered runtime from before _OLDEST_RUNTIME; a version that is no number is not judged."""
+    m = re.match(r"(\d+)\.(\d+)\.(\d+)", version or "")
+    return bool(m) and tuple(map(int, m.groups())) < _OLDEST_RUNTIME
+
+
 @router.get("/runtime")
 def runtime_plane() -> dict:
     """The runtime vendoring catalog — every published platform release (per ABI),
@@ -101,6 +113,7 @@ def runtime_plane() -> dict:
         if "_error" in r:
             continue
         key = r.get("key") or r.get("version")
+        r["too_old"] = too_old(str(r.get("version") or ""))
         r["locked"] = key in locked or str(r.get("version")) in locked
         r["pinned"] = pc.runtime_is_pinned(key) if key else False
     return {"plane": "runtime", "releases": rel}
