@@ -1,9 +1,11 @@
-# OTA campaign on the BeagleBone AI-64, 2026-11-19 (fleet-infra s-1aab5b21, accept 4)
+# OTA campaign on the BeagleBone AI-64, 2026-11-19
 
-Ground station on panzer (Mender server v4.1.5, images pinned), board `ai64-proto` (Debian 13, Mender client
+> A record of that day, kept as written. It is not current documentation; device and host names are placeholders.
+
+Ground station on the fleet host (Mender server v4.1.5, images pinned), board `ai64-rig` (Debian 13, Mender client
 5.2.0, theia runtime 0.3.0-trixie-arm64), artifacts of type `theia-swp` built with mender-artifact 4.4.2 and
 signed with the fleet key (RSA-3072, private key only on the GS). All three deployments went through the
-Mender management API from gs-api to the one device. Raw logs: panzer `~/fleet/campaign/log/`.
+Mender management API from gs-api to the one device. Raw logs: on the fleet host, `~/fleet/campaign/log/`.
 
 | # | artifact | expected | result on the board |
 |---|---|---|---|

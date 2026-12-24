@@ -1,13 +1,15 @@
 # Provisioning review (2026-11-19): what happens today, what is foreign, the simplest flow for Theia
 
+> A record of that day, kept as written. It is not current documentation; device and host names are placeholders.
+
 Evidence: the code of ground-station, colony and theia on 2026-11-19, and today's real enrollment of the
-BeagleBone AI-64 (`ai64-proto`, Debian 13) and the SK-TDA4VM (`sk-tda4vm`, Arago) through the GS on panzer.
+BeagleBone AI-64 (`ai64-rig`, Debian 13) and the SK-TDA4VM (`sk-rig`, Arago) through the GS on the fleet host.
 This is a proposal: nothing below is rebuilt without the user's OK.
 
 ## 1. What actually happens today (the AI-64, enrolled through the GS)
 
 ```
-operator / GS (panzer)                                   rig
+operator / GS (fleet host)                                   rig
  0  hand-place the GS ssh pubkey on the rig user ─────────▶ ~debian/.ssh/authorized_keys   (manual, out of band)
  1  POST /api/deployments/base kind=provision
       gs-api mints a Tailscale key (tag:fleet-rig) ─┐
@@ -29,7 +31,7 @@ check-in was MAC-based and left a stale pending entry; `remote_ip` was not fille
 
 | mechanism | origin | what it does | status today |
 |---|---|---|---|
-| `enroll/rig_enroll.py` + com `Provision` RPC | **mosaic** (`moz orchestrate cloud_provision`, its README says so) | pushes uuid, VIN, a client private key + cert + CA chain, and a VPN key INTO a rig over com gRPC | **foreign + unsafe**: the private key crosses the wire; needs com already running and reachable, i.e. after the VPN it is supposed to configure (chicken and egg); now restricted to CN fleet-gs, but nothing in the GS calls it |
+| `enroll/rig_enroll.py` + com `Provision` RPC | **another project** (its README says so) | pushes uuid, VIN, a client private key + cert + CA chain, and a VPN key INTO a rig over com gRPC | **foreign + unsafe**: the private key crosses the wire; needs com already running and reachable, i.e. after the VPN it is supposed to configure (chicken and egg); now restricted to CN fleet-gs, but nothing in the GS calls it |
 | `/api/devices/preauthorize` | Mender's preauth model | registers identity + the device's PUBLIC key before first check-in | needs the device key before the client ever ran (only a factory has it); in practice Connect (accept pending) is the path used |
 | `/api/devices/probe` + `/set-identity` | GS + colony-api | ssh to a host, read its MAC, rewrite its Mender identity script | duplicates what provision now does (identity = rig name); `/set-identity` was a root RCE until today |
 | `/api/devices/{id}/vpn`, `/{id}/ip` | GS | record an IP by hand | duplicated: provision reports the tailnet IP (`COLONY_VPN_IP`), but Connect / the device record do not use it |
@@ -43,16 +45,16 @@ check-in was MAC-based and left a stale pending entry; `remote_ip` was not fille
 | colony registry rigs vs registry-free host+role | colony | two ways to name a target | the GS uses registry-free only |
 
 ## 3. One device, many identities (the AI-64 today)
-Mender device id `94b200f0-...` (server-side) - Mender identity `device_id=ai64-proto` - a stale second identity
-`mac=24:76:25:a1:e7:ed` - colony rig `ai64-proto` - Theia machine `master` (a ROLE: manifest dir
+Mender device id `<id>` (server-side) - Mender identity `device_id=ai64-rig` - a stale second identity
+`mac=<mac>` - colony rig `ai64-rig` - Theia machine `master` (a ROLE: manifest dir
 `/etc/theia/manifest/master`, the VPN-IP report says "master") - a second manifest dir
-`/etc/theia/manifest/ai64-proto` from an earlier bench run - tailnet host `ai64-proto` - certificate CN
-`ai64-proto` - preauthorize's "controller id" (a UUID, unused here) - com Provision's uuid + VIN (unused).
+`/etc/theia/manifest/ai64-rig` from an earlier bench run - tailnet host `ai64-rig` - certificate CN
+`ai64-rig` - preauthorize's "controller id" (a UUID, unused here) - com Provision's uuid + VIN (unused).
 Role and identity are mixed: `machine` means "master" in the playbooks and in Theia's manifests but a device
 name everywhere else.
 
 ## 4. The simplest flow that fits Theia (proposal)
-One identity: **the device name** (`ai64-proto`), chosen by the operator once. It is the Mender identity key
+One identity: **the device name** (`ai64-rig`), chosen by the operator once. It is the Mender identity key
 (`device_id`), the certificate CN, the tailnet host name, the colony rig, the GS row. The ROLE
 (master / zonal) is an attribute of the device in the GS (a Mender tag), never an identity.
 
@@ -93,8 +95,8 @@ now? If not, park VUCM/UCM campaigns behind a flag and keep the single path.
 Fast and stable (0.2-0.6 s loads, honest error banners; the per-device Mender log shows the signature refusal and
 the health-gate rollback). What misleads or blocks an operator:
 - HIGH: the enrolled AI-64 shows red "no observability" and no runtime although both are fine: the GS aggregator
-  was misconfigured (`127.0.0.1:7700`, fixed on panzer) and com reports the machine as `master` (the role) while
-  the GS knows the device as `ai64-proto` (section 3); the base-state tags are never written (colony keeps
+  was misconfigured (`127.0.0.1:7700`, fixed on the fleet host) and com reports the machine as `master` (the role) while
+  the GS knows the device as `ai64-rig` (section 3); the base-state tags are never written (colony keeps
   `runtime_version` under `extra`).
 - HIGH: selecting a device hides its Mender deployments (matched by name substring); the timeline and Rollouts
   show a deployment as "finished" when the device failed; a rollback is visible only inside the raw log; a

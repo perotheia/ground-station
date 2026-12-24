@@ -16,7 +16,7 @@ each links its design.
   - [x] P1 — Connect Device ✓ CHECKPOINT passed (live accept-by-MAC; Mender-visible; com-half degrades on old runtime)
   - [x] P2 — base-state mirror + merged deployments ✓ CHECKPOINT passed (rpi4 Mender tags base_version=0.2.2; 1 base + 16 app in one list)
   - [x] P3 — Fleet panel: UF status dots (synced/registered/observed), Health·SM·UCM pills, inline group assign, Connect, per-device MERGED TIMELINE side-panel (colony base + Mender app + state)
-  - [x] P4 — Deploy board (modern UF 3-col dashboard, route-by-release-type, runtime-compat gate) ✓ LIVE dalek:8090
+  - [x] P4 — Deploy board (modern UF 3-col dashboard, route-by-release-type, runtime-compat gate) ✓ LIVE
   - [x] Stateless GS (base live from supervisor release_version, app from Mender) + ACT columns (pin/cleanup/delete, unpin-before-delete) + reverted Assigned→Deploy-bar (enabled only when compatible) + nginx X-GS-Key inject ✓ LIVE. FIXED: GetSystemInfo empty machine_name/release_version was STALE codegen (theia 498a83c/b231397) — GS now reads base_source=live; mirror is just fallback.
   - [x] P4b — arity-1 Assign (Assigned tab, in-context, compat-gated) + zero-arity Cleanup (🧹 row action, inline confirm = colony cleanup) ✓ LIVE
   - [x] P5 — Releases catalog (runtime↔app DEPENDENCY graph, no-backward-compat gate) ✓

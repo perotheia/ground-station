@@ -1,11 +1,13 @@
 # GS web UI provisioning path: build + browser test against the real boards (2026-11-19 night)
 
-Operator path tested in headless Chromium (Playwright) against the GS on panzer (`http://100.125.123.35:8088`,
-through a tunnel from taycann), with the real BeagleBone AI-64 `ai64-proto` (Debian 13). The SK-TDA4VM was
+> A record of that day, kept as written. It is not current documentation; device and host names are placeholders.
+
+Operator path tested in headless Chromium (Playwright) against the GS on the fleet host (`http://<gs-address>:8088`,
+through a tunnel from an operator machine), with the real BeagleBone AI-64 `ai64-rig` (Debian 13). The SK-TDA4VM was
 powered off for the night: its steps are a ready-to-run script (section 5) and part of the walkthrough (section 6).
 
 State after the night: ground-station main (this doc), colony main `e57ac2b`, theia main `8c492c98` (runtime 0.3.1 on the AI-64),
-perotheia/mender branch `arago-5.2`, chariot_ws `2ca0e30`. Spec: subject s-1aab5b21 `design/ui-provisioning-spec.md`.
+perotheia/mender branch `arago-5.2`, a consuming workspace. Spec: the UI provisioning spec (not in this repository).
 
 ## 1. What the operator has now (no curl, no ssh)
 - **Fleet = ONE list**: Mender devices and colony-only rigs (the SK) in one row each, with source, rig class,
@@ -22,8 +24,8 @@ perotheia/mender branch `arago-5.2`, chariot_ws `2ca0e30`. Spec: subject s-1aab5
 - **Deploy runtime** per row (version from the runtime plane, resolved to its plane key).
 - Hidden from the device UI (backend kept): Probe, Set-identity, Add-to-VPN, Set-IP, Preauthorize.
 
-## 2. Test matrix (screenshots: taycann `/bigdata/work/architect/ui-test/shots-live/`)
-Script: `/bigdata/work/architect/ui-test/live.py` (phases list t1..t8), log `live-log.json`, board guard
+## 2. Test matrix (screenshots: `<test-dir>/shots-live/`)
+Script: `<test-dir>/live.py` (phases list t1..t8), log `live-log.json`, board guard
 snapshots `ai64-guards.sh` -> `ai64-before.txt`, `ai64-after-*.txt`.
 
 | test | result | screenshots |
@@ -34,7 +36,7 @@ snapshots `ai64-guards.sh` -> `ai64-before.txt`, `ai64-after-*.txt`.
 | T2 SK via Add device | NOT RUN (SK off) -> section 5 | - |
 | T3 wrong address -> "cannot be reached" in 8.5 s | PASS | 02 |
 | T4 wrong ssh user -> "refused the GS key" + the key to paste | PASS (after D1) | 04 (03 = the defect) |
-| T5 second click during a run -> "already running on ai64-proto: open", one run | PASS | 25 |
+| T5 second click during a run -> "already running on ai64-rig: open", one run | PASS | 25 |
 | T6 page reload during a run -> the drawer re-opens | PASS | 27, 28 |
 | T7 Deploy runtime 0.3.0 on the AI-64 -> success, com mTLS | PASS (after D5) | 36-40 (30-33 = the defect) |
 | T8 OTA history: device history + Rollouts name "rolled back to base-0.1.0-trixie-arm64" | PASS (after D6) | 41, 42 |
@@ -44,7 +46,7 @@ snapshots `ai64-guards.sh` -> `ai64-before.txt`, `ai64-after-*.txt`.
 
 Guard notes: four files under `/usr/lib/firmware/zephyr` + `/boot/firmware/overlays/k3-j721e-ai64-r5fss1-bench.dtbo`
 changed between 16:00 and 18:56 UTC, between our runs and not by colony (it has no firmware task): the R5F bench
-work. `/dev/ttyRPMSG0` mtime moved at 19:12:56 UTC = `/opt/pascal-tools/mavcli` from 10.0.0.78 (journal), not Theia.
+work. `/dev/ttyRPMSG0` mtime moved at 19:12:56 UTC = a bench tool on another host (journal), not Theia.
 
 ## 3. Defects found tonight and fixed (each with its regression test)
 | id | defect (live) | fix | regression test |
@@ -74,8 +76,8 @@ Found in review / by the coders, before going live:
 | (4F) com per-RPC roles | theia `9c14a925`: role from the verified cert (URI SAN, else OU), one table, unknown RPC denied, debug RPCs only with THEIA_COM_DEBUG_RPCS=1; LIVE on the AI-64 (0.3.1): operator observe OK, operator RequestUpdate PERMISSION_DENIED | `//services/com/test:com_roles_test` (353 checks) |
 | (4G) e2e rigs with fleet certs | colony `044b45e`: SeaweedFS, digests, throwaway CA via the normal pki-enroll path, no com_insecure; full story green locally; the GitHub workflow was disabled for inactivity: re-enabled + dispatched | `helpers/com-mtls-check.py`: `mtls_operator_list_machines`, `plaintext_refused`, `tls_without_client_cert_refused`, `foreign_ca_client_cert_refused`, `wrong_rig_name_refused`; `com_insecure_absent`, `unsigned_artifact_refused` |
 | (4H) no key material in packages | theia `2fd61510`: one scanner on release, release-swp, release-role, dist, build-debs, models push, the deb rule, CI release-deb; legacy `current/config/certs` no longer read | `tools/test_no_keys_gate.py` (58) |
-| (4E) supervisor-gui on mTLS | pascal's: operator cert recipe + AI-64 machines.json posted on s-1aab5b21 | - |
-| (5) MAVLink signing | design note chariot_ws `docs/MAVLINK-SECURITY.md` (`2ca0e30`) with acceptance tests per step | named in the note (`test_signing`, `sitl_signed_link`, `test_mavctrl_allowlist`, `test_gcs_keys`) |
+| (4E) supervisor-gui on mTLS | operator cert recipe + AI-64 machines.json handed over | - |
+| (5) MAVLink signing | a design note in the consuming workspace with acceptance tests per step | named in the note (`test_signing`, `sitl_signed_link`, `test_mavctrl_allowlist`, `test_gcs_keys`) |
 
 ## 4b. Adversarial review of what was merged (one pass, then fixed)
 | finding | fix | regression test |
@@ -91,21 +93,21 @@ After the merge (GS `c8cd705`, colony `0abe6ce`) the live pass was repeated: lis
 of supervisor/etcd for the same version, AI-64 guards unchanged.
 
 ## 5. SK steps, ready to run (the SK was off)
-`/bigdata/work/architect/ui-test/sk-morning.sh check` (reachability + guard snapshot), then `... t2` (Add device
-sk-tda4vm through the UI in headless Chromium, screenshots in shots-live/, guard snapshot after). The client is
+`<test-dir>/sk-morning.sh check` (reachability + guard snapshot), then `... t2` (Add device
+sk-rig through the UI in headless Chromium, screenshots in shots-live/, guard snapshot after). The client is
 already published (`publish` is only needed for a new build). The OTA campaign on the SK (signed v1, failing v2
 -> rollback) follows `docs/ota-campaign-2026-11-19.md` with the SK as the device. Board-only proofs left: the
 binaries run on the real image, dbus-broker takes the policy, the SK checks in and is accepted by key.
 
 ## 6. Operator walkthrough for the bench (10 lines)
-1. Open `http://100.125.123.35:8088` -> **Fleet**: `ai64-proto` (Mender + colony, COM mTLS) and `sk-tda4vm` (colony only).
-2. Power the SK, wait a minute; **Add device**: name `sk-tda4vm`, address `100.105.15.20`, user `root`, role `master` (as provisioned before) -> **Add device**.
+1. Open `http://<gs-address>:8088` -> **Fleet**: `ai64-rig` (Mender + colony, COM mTLS) and `sk-rig` (colony only).
+2. Power the SK, wait a minute; **Add device**: name `sk-rig`, address `<rig-address>`, user `root`, role `master` (as provisioned before) -> **Add device**.
 3. A yellow box = the board refused the GS key: paste the shown key into `~root/.ssh/authorized_keys` on the SK, press **Add device** again.
 4. The drawer ticks through the tasks (3-5 min); reload the page once: the drawer comes back.
 5. While it runs press **Add device** again with the same name: "already running: open" (one run only).
-6. At the end: "sk-tda4vm is provisioned", VPN IP, certificate until ~90 days, Mender **accepted (key read from the board)**, rig class `opkg`.
+6. At the end: "sk-rig is provisioned", VPN IP, certificate until ~90 days, Mender **accepted (key read from the board)**, rig class `opkg`.
 7. Fleet: the SK row turns **Mender + colony**, AUTH accepted.
-8. On `ai64-proto`: **Deploy runtime** -> pick the newest -> **Deploy ->**: success, COM badge stays **mTLS**.
+8. On `ai64-rig`: **Deploy runtime** -> pick the newest -> **Deploy ->**: success, COM badge stays **mTLS**.
 9. **Rollouts**: T3-v2-failing reads "failure: rolled back to base-0.1.0-trixie-arm64"; Deployment -> select the AI-64: the same line in its history.
 10. Mistakes are explained, not hidden: a wrong address says "cannot be reached", a wrong user shows the key to place.
 
@@ -115,7 +117,7 @@ binaries run on the real image, dbus-broker takes the policy, the SK checks in a
   supervisor unit `AmbientCapabilities=CAP_NET_ADMIN` (every child gets it) or a small privileged helper for idsm
   only (recommended), and back off the retry.
 - Decisions from the provisioning review: VUCM in scope or parked; removing com `Provision` + `rig_enroll.py`
-  (cloud_provision) and the hidden endpoints.
+  (the foreign provisioning tool) and the hidden endpoints.
 - Small: `enroll-rig.sh` demands SERVER_SSH with SERVER_CA set; the colony template nests `com_insecure` inside the
   `tipc_scope=cluster` block (fails safe); enroll inventory hardcodes `device_type=theia-rig`; the theia `demo/`
   workspace the old e2e used is gone (the e2e now packs its own apps).
@@ -123,13 +125,13 @@ binaries run on the real image, dbus-broker takes the policy, the SK checks in a
 ## 8. HIL app OTA path (the wc app's route), proven with a synthetic SWP (2026-11-19 late)
 theia main `60e029ec` (G1 gate + the release-swp start_cmd fix), runtime **0.3.2** on the AI-64 (Deploy runtime
 through the UI: stack restarted onto 0.3.2, gate module installed), GS `4b4c6fc` (`tools/swp-publish.sh`).
-Synthetic app `hilprobe` (alpha + beta + health hook; workspace /bigdata/work/architect/hilprobe-ws) built with
+Synthetic app `hilprobe` (alpha + beta + health hook; workspace `<workspace>`) built with
 `theia release-swp --arch ai64`, signed + uploaded with `swp-publish.sh`, rolled out from the GS (New Rollout API).
 | test | result |
 |---|---|
 | H1 hilprobe 0.1.0 -> AI-64 | success: `current` = releases/hilprobe-0.1.0, alpha + beta run from it, hook "alpha + beta" exit 0, commit stood |
 | H2 hilprobe 0.1.1 (beta exits at start) | gate: "app process 'beta' MISSING ... Mender will roll back"; ROLLBACK -> hilprobe-0.1.0, both processes running again; UI: "rolled back to hilprobe-0.1.0-trixie-arm64" (shots-live/50, 51) |
-| Guards | unchanged (no reboot, holds, extlinux, r5f running). The R5F firmware + ttyRPMSG0 changes at 20:46 UTC were opus's HIL firmware swap from 10.0.0.78 (journal), not the OTA path. |
+| Guards | unchanged (no reboot, holds, extlinux, r5f running). The R5F firmware + ttyRPMSG0 changes at 20:46 UTC were a HIL firmware swap from another host (journal), not the OTA path. |
 Not run tonight (budget): H3 unsigned refused (proven 2026-11-19 with the base SWP), H4 runtime mismatch (API test
 `test_rollout_refuses_runtime_mismatch`), H5 next iteration. Known small defect: the GS artifact list shows
 `requires_runtime` empty although swp-publish writes it into the Mender metadata (the abi check by name applies).

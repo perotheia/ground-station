@@ -1,7 +1,6 @@
 # rig-enroll — centralized rig enrollment over com
 
-The theia-native analog of mosaic's `moz orchestrate cloud_provision`
-(`up/mosaic-eng-ref/.../provision/cloud_provision.py`). A **centralized**
+The theia-native analog of another project's cloud-provisioning tool. A **centralized**
 enrollment utility provisions a rig's identity (UUID/VIN) + PKI creds + an
 optional Tailscale VPN auth key. mosaic does this over nested SSH through a
 ground station; **we do it over com gRPC** (`:7700`), so it's not a local debug
@@ -42,10 +41,10 @@ export TS_API_TOKEN=tskey-api-...
 python3 tools/rig-enroll/rig_enroll.py enroll  enroll.json
 
 # what a rig already has (idempotency / verify)
-python3 tools/rig-enroll/rig_enroll.py status  --target 10.0.0.22:7700
+python3 tools/rig-enroll/rig_enroll.py status  --target <rig-address>:7700
 
 # RECOVERY: if the eth network is down, re-enroll over the rig's WIFI path
-# (config "recover_target", e.g. 192.168.50.213:7700)
+# (config "recover_target", e.g. <rig-wifi-address>:7700)
 python3 tools/rig-enroll/rig_enroll.py recover enroll.json
 ```
 
@@ -65,8 +64,8 @@ tailscale up --authkey "$(cat /etc/theia/manifest/<machine>/certs/vpn.authkey)"
 ## The recovery model
 
 A rig is reachable two ways (ssh aliases mirror this):
-- `rig1-central`      → eth `10.0.0.22`     (the fleet net, primary)
-- `rig1-central-wifi` → wifi `192.168.50.213` (recovery)
+- `<rig>`      → eth `<rig-address>`      (the fleet net, primary)
+- `<rig>-wifi` → wifi `<rig-wifi-address>` (recovery)
 
 com binds `0.0.0.0:7700`, so both paths reach the same Provisioning service.
 `enroll` uses the eth `target`; `recover` uses the wifi `recover_target` — so a
