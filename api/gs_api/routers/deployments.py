@@ -367,7 +367,9 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
 
     rows = [r for r in rigs.fleet(Response(), com=False) if r.get("mender_id")]
     by_id = {r["mender_id"]: r for r in rows}
-    by_name = {r["name"]: r for r in rows}
+    by_name: dict[str, list] = {}
+    for r in rows:
+        by_name.setdefault(r["name"], []).append(r)
     try:
         inv = {d.get("id"): d for d in m.devices()}
     except Exception as e:  # noqa: BLE001
@@ -375,7 +377,11 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
     from ..clients import _attr_raw
     targets, refused = [], []
     for d in want:
-        row = by_id.get(d) or by_name.get(d)
+        named = by_name.get(d, [])
+        if d not in by_id and len(named) > 1:
+            raise HTTPException(status_code=422,
+                                detail=f"device '{d}': {len(named)} devices have this name; give the Mender device id")
+        row = by_id.get(d) or (named[0] if named else None)
         if not row:
             raise HTTPException(status_code=422, detail=f"device '{d}': not a Mender device in the fleet")
         if row.get("auth_status") != "accepted":
@@ -1084,9 +1090,9 @@ def rollout(dep_id: str) -> dict:
 def _deployment_device_ids(m, dep_id: str, dep: dict) -> list[str]:
     """The device ids a deployment targets. Mender's per-deployment /devices is only
     populated once a device CHECKS IN for the deployment (poll interval), so for a
-    fresh/pending deployment it's empty. Fall back to the fleet (device_type from
-    the deployment's artifact compatibility) so the ECU plane shows the target rigs
-    immediately — the operator watches them even before they pick up the artifact."""
+    fresh/pending deployment it's empty. Then the devices it was created for (its filter),
+    so the ECU plane shows the target rigs even before they pick up the artifact; the whole
+    fleet (device_type from the artifact's compatibility) only for a deployment that names none."""
     import json
     try:
         st, data, _ = m._req("GET", f"{m.dep}/{dep_id}/devices?per_page=100")  # noqa: SLF001
@@ -1096,6 +1102,9 @@ def _deployment_device_ids(m, dep_id: str, dep: dict) -> list[str]:
                 return ids
     except Exception:  # noqa: BLE001
         pass
+    named = _target_ids(dep)
+    if named:
+        return named
     # fallback: the deployment's name encodes the fleet (theia-<artifact>-<fleet>),
     # but simplest + robust — show every enrolled device whose device_type matches
     # the deployment's compatible types. The artifact's compatibility is on the

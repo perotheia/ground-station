@@ -221,3 +221,34 @@ def test_rollout_outcome_rolled_back(wire, mender):
     # the device list the Rollouts table reads carries the same rollback
     rows = c.get(f"/api/deployments/{dep}/devices", headers=KEY).json()["devices"]
     assert rows[0]["rolled_back_to"] == "wc-0.1.0-trixie-arm64"
+
+
+def test_devices_of_one_name_are_told_apart(wire, mender, colony):
+    """Images of one build share a host name: the fleet row says which device it is (its MAC), and a
+    rollout to such a NAME is refused instead of going to one of them; by id it goes to that one."""
+    _wc(mender)
+    one, two = (_second_rig(mender, colony, name="qemux86-64") for _ in range(2))
+    for a in mender.auth:
+        if a["id"] in (one, two):
+            a["identity_data"] = {"mac": f"02:00:00:00:00:0{1 if a['id'] == one else 2}"}
+    c = wire()
+    rows = {r["mender_id"]: r for r in c.get("/api/fleet?com=false", headers=KEY).json()}
+    assert (rows[one]["mac"], rows[two]["mac"]) == ("02:00:00:00:00:01", "02:00:00:00:00:02")
+    n = len(mender.created_deployments)
+    r = _roll(c, "wc-0.1.0-trixie-arm64", ["qemux86-64"])
+    assert r.status_code == 422 and "2 devices have this name" in r.json()["detail"], r.text
+    assert len(mender.created_deployments) == n
+    assert _roll(c, "wc-0.1.0-trixie-arm64", [two]).status_code == 201
+    assert mender.created_deployments[-1]["devices"] == [two]
+
+
+def test_a_pending_rollout_shows_only_its_targets(wire, mender, colony):
+    """Before a device has asked for its deployment, Mender lists none: the view shows the devices the
+    deployment was made for, not every device of the type."""
+    _wc(mender)
+    _second_rig(mender, colony)
+    c = wire()
+    dep = _roll(c, "wc-0.1.0-trixie-arm64", [AI64_ID]).json()["id"]
+    mender._req = lambda *a, **k: (200, b"[]", {})
+    ecu = c.get(f"/api/deployments/{dep}/rollout", headers=KEY).json()["ecu"]
+    assert [e["device"] for e in ecu] == [AI64_ID]

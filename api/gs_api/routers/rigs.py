@@ -892,6 +892,8 @@ def fleet(response: Response, com: bool = True) -> list:
         rows.append({
             "name": name, "source": "mender+colony", "mender_id": a.get("id"),
             "auth_status": a.get("status"),
+            # what tells two devices of one host name apart (images of one build share it)
+            "mac": (idd.get("mac") if isinstance(idd, dict) else None) or attrs.get("mac"),
             "rig_class": attrs.get("rig_class") or (prov or {}).get("rig_class") or "debian",
             "role": attrs.get("role") or pextra.get("role"),
             "address": attrs.get("local_ip") or (prov or {}).get("host"),
@@ -915,7 +917,7 @@ def fleet(response: Response, com: bool = True) -> list:
         vip = (prov or {}).get("vpn_ip")
         addr = (prov or {}).get("host")
         rows.append({
-            "name": rig, "source": "colony", "mender_id": None, "auth_status": None,
+            "name": rig, "source": "colony", "mender_id": None, "auth_status": None, "mac": None,
             "rig_class": cls, "role": pextra.get("role"), "address": addr, "vpn_ip": vip,
             "base_version": ((okrun or {}).get("extra") or {}).get("runtime_version"),
             "last_run": _last_run(runs), "_target": vip or addr, "artifact": None,
