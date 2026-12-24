@@ -67,7 +67,7 @@ function _direction(frm, to) {
   return 'same'
 }
 
-// New Rollout dialog — NAME the rollout, pick an APP + target version + group.
+// Phased rollout dialog — NAME the rollout, pick an APP + target version + group.
 // The rollout is app-plane only; from_version is inferred from the group's
 // installed build; direction (upgrade|downgrade) is derived from from→to.
 function NewRolloutDialog({ onClose, onCreated }) {
@@ -131,7 +131,7 @@ function NewRolloutDialog({ onClose, onCreated }) {
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[32rem] p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
-          <h3 className="font-semibold">New Rollout</h3>
+          <h3 className="font-semibold">Phased rollout</h3>
           <button className="btn-ghost ml-auto" onClick={onClose}>Close</button>
         </div>
 

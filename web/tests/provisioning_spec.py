@@ -19,6 +19,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from collections import defaultdict
@@ -30,8 +31,8 @@ WEB = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("MOCK_PORT", "18099"))
 BASE = f"http://127.0.0.1:{PORT}/"
 RUN_S = float(os.environ.get("MOCK_RUN_SECONDS", "20"))
-SHOTS = Path(os.environ.get("SHOTS_DIR", "/bigdata/work/architect/ui-test/shots-w"))
-CHROME = os.environ.get("CHROME", str(Path.home() / ".cache/ms-playwright/chromium-1223/chrome-linux64/chrome"))
+SHOTS = Path(os.environ.get("SHOTS_DIR", Path(tempfile.gettempdir()) / "gs-shots-w"))
+CHROME = os.environ.get("CHROME", max(map(str, (Path.home() / ".cache/ms-playwright").glob("chromium-*/chrome-linux64/chrome")), default="chromium"))
 PUBKEY_PREFIX = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMock"
 
 results = []

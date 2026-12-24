@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { deviceLabel, rowId, canDeployRuntime } from '../device'
 import { api } from '../api'
+import { when } from '../time'
 import { usePoll, useSerialPoll } from '../App'
 import { AddDeviceModal } from '../components/AddDeviceModal'
-import { AlreadyRunning, fmtTime, isActive, useRuns } from '../components/RunDrawer'
+import { AlreadyRunning, KIND_LABEL, isActive, useRuns } from '../components/RunDrawer'
 
 // Fleet — ONE list of every device the GS knows (GET /api/fleet): Mender devices
 // AND base-plane-only (colony) rigs such as the SK. The device NAME is the
@@ -80,7 +81,7 @@ function TimelineEvent({ e }) {
       </div>
       {e.detail && <div className="text-[11px] text-muted">{typeof e.detail === "string" ? e.detail : JSON.stringify(e.detail)}</div>}
       {e.ts != null && <div className="text-[10px] text-muted/70">
-        {typeof e.ts === 'number' ? new Date(e.ts * 1000).toLocaleString() : String(e.ts)}</div>}
+        {when(e.ts)}</div>}
       {open && (
         <div className="mt-1 rounded bg-black/40 border border-edge/50 p-2">
           {err && <div className="text-[11px] text-red-400">log: {err}</div>}
@@ -155,9 +156,9 @@ function Timeline({ device, onClose }) {
             <tbody className="divide-y divide-edge/40">
               {runs.slice(0, 12).map((r) => (
                 <tr key={r.run_id} className="hover:bg-edge/20 cursor-pointer" onClick={() => openRun(r.run_id)}>
-                  <td className="cell text-xs">{r.kind}</td>
+                  <td className="cell text-xs">{KIND_LABEL[r.kind] || r.kind}</td>
                   <td className="cell text-xs"><RunStatus s={r.status} /></td>
-                  <td className="cell text-[11px] text-muted">{fmtTime(r.finished || r.started)}</td>
+                  <td className="cell text-[11px] text-muted">{when(r.finished || r.started)}</td>
                   <td className="cell text-right text-[11px] text-accent">open</td>
                 </tr>
               ))}
@@ -290,7 +291,7 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
       <td className="cell" onClick={() => onSelect(d)}><ComBadge com={d.com} /></td>
       <td className="cell text-xs" onClick={(e) => { e.stopPropagation(); if (lr?.run_id) openRun(lr.run_id) }}
           title={lr?.run_id ? 'open this run' : undefined}>
-        {lr ? <span className="hover:underline">{lr.kind} <RunStatus s={lr.status} /></span> : <span className="text-muted">—</span>}
+        {lr ? <span className="hover:underline">{KIND_LABEL[lr.kind] || lr.kind} <RunStatus s={lr.status} /></span> : <span className="text-muted">—</span>}
       </td>
       <td className="cell text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
         {activeRun && (

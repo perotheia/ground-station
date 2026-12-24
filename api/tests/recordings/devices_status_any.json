@@ -1,0 +1,31 @@
+{
+ "devices": [
+  {
+   "id": "94b200f0-edf7-432d-84d8-83d0ea49a750",
+   "auth_status": "accepted",
+   "auth_set_id": "00000000-0000-4000-8000-000000000000",
+   "updated_ts": "2026-11-20T10:00:00Z",
+   "attributes": {
+    "device_id": "ai64-proto",
+    "status": "accepted",
+    "device_type": "theia-rig",
+    "hostname": "ai64-proto",
+    "artifact_name": "base-0.1.0-trixie-arm64",
+    "ipv4_eth0": "192.168.64.2/24, 10.0.0.144/24",
+    "mac_eth0": "02:00:00:00:00:60",
+    "network_interfaces": "eth0, tailscale0",
+    "name": "ai64-proto",
+    "role": "master",
+    "rig_class": "debian",
+    "local_ip": "10.0.0.144",
+    "remote_ip": "100.64.0.60",
+    "base_version": "0.3.0-trixie-arm64",
+    "base_authority": "colony",
+    "base_kind": "orchestrate",
+    "base_status": "success",
+    "machine": "master",
+    "machine_instance": "0"
+   }
+  }
+ ]
+}

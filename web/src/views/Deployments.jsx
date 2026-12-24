@@ -1,5 +1,6 @@
 import React, { useState } from 'react'
 import { api } from '../api'
+import { whenShort, zone } from '../time'
 import { usePoll } from '../App'
 import { Rollout } from './Rollout'
 
@@ -13,13 +14,6 @@ const STATUS_COLOR = {
 
 function StatusBadge({ status }) {
   return <span className={`badge ${STATUS_COLOR[status] || 'bg-slate-500/15 text-slate-300'}`}>{status}</span>
-}
-
-// Mender 'created' is an ISO string; colony's is a unix ts (number). Render both.
-function fmtCreated(c) {
-  if (c == null) return ''
-  if (typeof c === 'number') return new Date(c * 1000).toISOString().slice(0, 19).replace('T', ' ')
-  return String(c).slice(0, 19).replace('T', ' ')
 }
 
 // authority chip — base (colony) vs app (Mender). The one surface, two authorities.
@@ -79,7 +73,7 @@ export function Deployments() {
               <th className="th">Artifact</th>
               <th className="th">Status</th>
               <th className="th">Rollout</th>
-              <th className="th">Created</th>
+              <th className="th">Created ({zone()})</th>
               <th className="th"></th>
             </tr>
           </thead>
@@ -95,7 +89,7 @@ export function Deployments() {
                 <td className="cell"><span className="badge bg-slate-500/15 text-slate-300">{d.artifact_name}</span></td>
                 <td className="cell"><StatusBadge status={d.status} /></td>
                 <td className="cell"><RolloutBar stats={d.statistics?.status || d.stats} /></td>
-                <td className="cell text-muted text-xs">{fmtCreated(d.created || d.created_ts)}</td>
+                <td className="cell text-muted text-xs">{whenShort(d.created || d.created_ts)}</td>
                 <td className="cell"><button className="btn-ghost" onClick={() => setRolloutId(d.id)}>Rollout</button></td>
               </tr>
             ))}

@@ -1,0 +1,130 @@
+{
+ "deployments": [
+  {
+   "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "name": "orchestrate:ai64-proto",
+   "rig": "ai64-proto",
+   "kind": "orchestrate",
+   "authority": "base",
+   "status": "finished",
+   "rc": 0,
+   "created": 1795000300.0,
+   "started": 1795000301.0,
+   "finished": 1795000361.0,
+   "host": "100.64.0.60",
+   "extra": {
+    "role": "master",
+    "runtime_version": "0.3.0-trixie-arm64",
+    "ansible_user": "debian"
+   },
+   "statistics": {
+    "status": {
+     "success": 1,
+     "failure": 0,
+     "pending": 0,
+     "noartifact": 0
+    }
+   },
+   "log_tail": ""
+  },
+  {
+   "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "name": "provision:ai64-proto",
+   "rig": "ai64-proto",
+   "kind": "provision",
+   "authority": "base",
+   "status": "finished",
+   "rc": 0,
+   "created": 1795000200.0,
+   "started": 1795000201.0,
+   "finished": 1795000261.0,
+   "host": "10.0.0.144",
+   "extra": {
+    "role": "master",
+    "runtime_version": "0.3.0-trixie-arm64",
+    "ansible_user": "debian"
+   },
+   "statistics": {
+    "status": {
+     "success": 1,
+     "failure": 0,
+     "pending": 0,
+     "noartifact": 0
+    }
+   },
+   "log_tail": "",
+   "vpn_ip": "100.64.0.60"
+  },
+  {
+   "id": "dddddddddddddddddddddddddddddddd",
+   "name": "provision:sk-tda4vm",
+   "rig": "sk-tda4vm",
+   "kind": "provision",
+   "authority": "base",
+   "status": "finished",
+   "rc": 0,
+   "created": 1795000150.0,
+   "started": 1795000151.0,
+   "finished": 1795000211.0,
+   "host": "10.0.0.145",
+   "extra": {
+    "role": "master",
+    "runtime_version": "0.3.0-trixie-arm64",
+    "ansible_user": "root"
+   },
+   "statistics": {
+    "status": {
+     "success": 1,
+     "failure": 0,
+     "pending": 0,
+     "noartifact": 0
+    }
+   },
+   "log_tail": "",
+   "vpn_ip": "100.64.0.20"
+  },
+  {
+   "id": "cccccccccccccccccccccccccccccccc",
+   "name": "orchestrate:sk-tda4vm",
+   "rig": "sk-tda4vm",
+   "kind": "orchestrate",
+   "authority": "base",
+   "status": "finished",
+   "rc": 0,
+   "created": 1795000100.0,
+   "started": 1795000101.0,
+   "finished": 1795000161.0,
+   "host": "100.64.0.20",
+   "extra": {
+    "role": "master",
+    "runtime_version": "0.3.0-trixie-arm64",
+    "ansible_user": "root"
+   },
+   "statistics": {
+    "status": {
+     "success": 1,
+     "failure": 0,
+     "pending": 0,
+     "noartifact": 0
+    }
+   },
+   "log_tail": ""
+  },
+  {
+   "id": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+   "name": "gs-ui:base-0.1.0-trixie-arm64:ai64-proto",
+   "authority": "app",
+   "status": "finished",
+   "created": "2026-11-20T10:00:00Z",
+   "artifact_name": "base-0.1.0-trixie-arm64",
+   "statistics": {
+    "status": {
+     "success": 1,
+     "failure": 0,
+     "pending": 0,
+     "noartifact": 0
+    }
+   }
+  }
+ ]
+}

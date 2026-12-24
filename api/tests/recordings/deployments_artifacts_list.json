@@ -1,0 +1,130 @@
+{
+ "artifacts": [
+  {
+   "id": "00000023-0000-4000-8000-000000001870",
+   "name": "base-0.1.0-trixie-arm64",
+   "description": "",
+   "signed": true,
+   "size": 7680,
+   "device_types_compatible": [
+    "theia-rig"
+   ],
+   "info": {
+    "format": "mender",
+    "version": 3
+   },
+   "updates": [
+    {
+     "type_info": {
+      "type": "theia-swp"
+     },
+     "files": [
+      {
+       "name": "base-0.1.0-trixie-arm64.tar.gz",
+       "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+       "size": 6656,
+       "date": "2026-11-20T09:00:00Z"
+      }
+     ]
+    }
+   ],
+   "artifact_provides": {
+    "artifact_name": "base-0.1.0-trixie-arm64",
+    "rootfs-image.theia-swp.version": "base-0.1.0-trixie-arm64"
+   },
+   "artifact_depends": {
+    "device_type": [
+     "theia-rig"
+    ]
+   },
+   "clears_artifact_provides": [
+    "rootfs-image.theia-swp.*"
+   ],
+   "modified": "2026-11-20T09:00:01.000Z"
+  },
+  {
+   "id": "00000019-0000-4000-8000-000000001600",
+   "name": "base-0.1.1-unsigned",
+   "description": "",
+   "signed": false,
+   "size": 7680,
+   "device_types_compatible": [
+    "theia-rig"
+   ],
+   "info": {
+    "format": "mender",
+    "version": 3
+   },
+   "updates": [
+    {
+     "type_info": {
+      "type": "theia-swp"
+     },
+     "files": [
+      {
+       "name": "base-0.1.1-unsigned.tar.gz",
+       "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+       "size": 6656,
+       "date": "2026-11-20T09:00:00Z"
+      }
+     ]
+    }
+   ],
+   "artifact_provides": {
+    "artifact_name": "base-0.1.1-unsigned",
+    "rootfs-image.theia-swp.version": "base-0.1.1-unsigned"
+   },
+   "artifact_depends": {
+    "device_type": [
+     "theia-rig"
+    ]
+   },
+   "clears_artifact_provides": [
+    "rootfs-image.theia-swp.*"
+   ],
+   "modified": "2026-11-20T09:00:01.000Z"
+  },
+  {
+   "id": "00000023-0000-4000-8000-000000001871",
+   "name": "base-0.2.0-trixie-arm64",
+   "description": "",
+   "signed": true,
+   "size": 7680,
+   "device_types_compatible": [
+    "theia-rig"
+   ],
+   "info": {
+    "format": "mender",
+    "version": 3
+   },
+   "updates": [
+    {
+     "type_info": {
+      "type": "theia-swp"
+     },
+     "files": [
+      {
+       "name": "base-0.2.0-trixie-arm64.tar.gz",
+       "checksum": "0000000000000000000000000000000000000000000000000000000000000000",
+       "size": 6656,
+       "date": "2026-11-20T09:00:00Z"
+      }
+     ]
+    }
+   ],
+   "artifact_provides": {
+    "artifact_name": "base-0.2.0-trixie-arm64",
+    "rootfs-image.theia-swp.version": "base-0.2.0-trixie-arm64"
+   },
+   "artifact_depends": {
+    "device_type": [
+     "theia-rig"
+    ]
+   },
+   "clears_artifact_provides": [
+    "rootfs-image.theia-swp.*"
+   ],
+   "modified": "2026-11-20T09:00:01.000Z"
+  }
+ ]
+}

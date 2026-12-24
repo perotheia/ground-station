@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import { api } from '../api'
+import { whenShort, zone } from '../time'
 import { usePoll } from '../App'
 
 // Releases — the deployable-BUILD catalog across the two planes: base (runtime +
@@ -226,9 +227,6 @@ export function Releases() {
 
 export const fmtSize = (n) => (n == null ? '—' : n < 1024 ? `${n} B`
   : n < 1048576 ? `${(n / 1024).toFixed(1)} KiB` : `${(n / 1048576).toFixed(1)} MiB`)
-export const fmtWhen = (t) => { const d = t ? new Date(t) : null
-  return d && !isNaN(d) ? d.toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '—' }
-
 // What the artifact needs of the device's base runtime (the GS rollout gate, G3).
 export function requirementText(a) {
   const r = a?.requirement
@@ -258,7 +256,7 @@ function MenderArtifacts({ rows, error }) {
           <thead className="sticky top-0 bg-sidebar/60">
             <tr><th className="th">Artifact</th><th className="th">Version</th><th className="th">Kind</th>
               <th className="th">Device types</th><th className="th">Signed</th><th className="th">Needs</th>
-              <th className="th text-right">Size</th><th className="th">Created</th></tr>
+              <th className="th text-right">Size</th><th className="th">Created ({zone()})</th></tr>
           </thead>
           <tbody className="divide-y divide-edge/40">
             {error && <tr><td className="cell text-red-400 text-xs" colSpan={8}>{error}</td></tr>}
@@ -275,7 +273,7 @@ function MenderArtifacts({ rows, error }) {
                 <td className="cell text-xs"><SignedBadge signed={a.signed} /></td>
                 <td className="cell text-xs font-mono text-violet-300">{requirementText(a) || <span className="text-muted">—</span>}</td>
                 <td className="cell text-xs text-right">{fmtSize(a.size)}</td>
-                <td className="cell text-xs text-muted">{fmtWhen(a.created)}</td>
+                <td className="cell text-xs text-muted">{whenShort(a.created)}</td>
               </tr>
             ))}
           </tbody>

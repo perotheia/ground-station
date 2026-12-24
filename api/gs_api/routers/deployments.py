@@ -7,6 +7,7 @@ group is resolved to its devices here (the v1 API takes a device list).
 from __future__ import annotations
 
 import re
+import time
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -251,8 +252,10 @@ def failure_lines(log: str, n: int = 4) -> list[str]:
     return (hits or lines)[-n:]
 
 
-def deployment_device_list(m, dep_id: str) -> list[dict]:
-    """The devices of a Mender deployment ([{id, status, log, ...}]), cached when final.
+def deployment_device_list(m, dep_id: str, dep_status: str | None = None) -> list[dict]:
+    """The devices of a Mender deployment ([{id, status, log, ...}]), kept once the DEPLOYMENT has ended
+    (`dep_status`, read before this call). That all rows are ended is not enough: Mender lists a device only
+    when it has asked, so the second of two devices may still be missing.
     A FAILED device with a log also gets `rolled_back_to` (the release theia-swp
     restored) and `reason` (the last meaningful log lines, redacted), read once from its log."""
     hit = _device_list_cache.get(dep_id)
@@ -268,7 +271,8 @@ def deployment_device_list(m, dep_id: str) -> list[dict]:
                 r["reason"] = failure_lines(log)
             except Exception:  # noqa: BLE001
                 complete = False          # read the log again next time
-    if complete and rows and all(r.get("status") in _DEVICE_TERMINAL for r in rows):
+    if dep_status in ("finished", "aborted") and complete and rows and all(
+            r.get("status") in _DEVICE_TERMINAL for r in rows):
         _device_list_cache[dep_id] = rows
     return rows
 
@@ -330,7 +334,7 @@ def _target_ids(dep: dict) -> list[str]:
 class AppRolloutRequest(BaseModel):
     artifact_name: str               # a Mender artifact (GET /api/artifacts)
     devices: list[str]               # Mender device ids (or Fleet names); one device = HIL
-    name: str | None = None          # the deployment name; default gs-ui:<artifact>:<devices>
+    name: str | None = None          # the deployment name; default gs-ui:<artifact>:<devices>:<UTC time>
 
 
 @router.post("/app", status_code=201, dependencies=[Depends(require_key)])
@@ -401,7 +405,9 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
         raise HTTPException(status_code=422, detail="runtime mismatch: " + "; ".join(refused))
     ids = [r["mender_id"] for r in targets]
     names = [r["name"] for r in targets]
-    name = req.name or f"gs-ui:{req.artifact_name}:{'+'.join(names)}"[:100]
+    # the time makes it a name of its own: the same update to the same devices again is another rollout
+    at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
+    name = req.name or f"gs-ui:{req.artifact_name}:{'+'.join(names)}"[:100 - len(at) - 1] + ":" + at
     try:
         dep_id = m.create_deployment(name, req.artifact_name, ids)
     except Exception as e:  # noqa: BLE001
@@ -420,7 +426,7 @@ def deployment_outcome(dep_id: str) -> dict:
     m = mender_client(s)
     try:
         dep = m.deployment_status(dep_id)
-        rows = deployment_device_list(m, dep_id)
+        rows = deployment_device_list(m, dep_id, dep.get("status"))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"mender deployment {dep_id}: {e}")
     names: dict[str, str] = {}
@@ -685,9 +691,11 @@ def deploy_base(req: BaseDeployRequest) -> dict:
 
 def _mirror_base_state(s, rig: str, dep: dict, device_id: str | None = None) -> bool:
     """Write the base-state tags onto the rig's Mender device after a successful
-    provision / orchestrate: base_version = the runtime_version colony installed,
-    base_status, base_deployed_at, and the cluster identity (machine = the machine
-    name the rig reports in ListMachines, machine_instance). Authority is colony.
+    orchestrate: base_version = the runtime_version colony installed, base_status,
+    base_deployed_at, and the cluster identity (machine = the machine name the rig
+    reports in ListMachines, machine_instance). Authority is colony. A PROVISION lays
+    no runtime (its runtime_version only says where the update modules come from): it
+    writes the cluster identity alone.
 
     colony keeps runtime_version / role / machine_instance in the deployment's
     `extra` (registry-free colony has no rig record); read the deployment first,
@@ -712,14 +720,17 @@ def _mirror_base_state(s, rig: str, dep: dict, device_id: str | None = None) -> 
     except Exception:  # noqa: BLE001
         pass
     finished = dep.get("finished")
+    base = {} if dep.get("kind") == "provision" else {
+        "base_version": ver or "unknown",
+        "base_kind": dep.get("kind", "orchestrate"),
+        "base_deployed_at": str(int(finished if isinstance(finished, (int, float))
+                                    else time.time())),
+        "base_status": "success",
+    }
     try:
         m.set_tags(dev["id"], {
-            "base_version": ver or "unknown",
+            **base,
             "base_authority": "colony",
-            "base_kind": dep.get("kind", "orchestrate"),
-            "base_deployed_at": str(int(finished if isinstance(finished, (int, float))
-                                        else time.time())),
-            "base_status": "success",
             # the cluster identity — lets the Fleet tri-state match a Mender device
             # to a ListMachines entry by INSTANCE (robust to the m<N> name fallback)
             # or by the reported machine name.

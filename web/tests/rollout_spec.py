@@ -19,6 +19,7 @@ env: CHROME (chromium binary), SHOTS_DIR (screenshots), MOCK_PORT, MOCK_ROLLOUT_
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from collections import defaultdict
@@ -30,8 +31,8 @@ WEB = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("MOCK_PORT", "18098"))
 BASE = f"http://127.0.0.1:{PORT}/"
 ROLL_S = float(os.environ.get("MOCK_ROLLOUT_SECONDS", "12"))
-SHOTS = Path(os.environ.get("SHOTS_DIR", "/bigdata/work/architect/ui-test/shots-rollout"))
-CHROME = os.environ.get("CHROME", str(Path.home() / ".cache/ms-playwright/chromium-1223/chrome-linux64/chrome"))
+SHOTS = Path(os.environ.get("SHOTS_DIR", Path(tempfile.gettempdir()) / "gs-shots-rollout"))
+CHROME = os.environ.get("CHROME", max(map(str, (Path.home() / ".cache/ms-playwright").glob("chromium-*/chrome-linux64/chrome")), default="chromium"))
 
 results = []
 n = [0]

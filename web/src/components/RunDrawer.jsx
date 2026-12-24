@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { when } from '../time'
 
 // The Run drawer — live progress of ONE provisioning / deploy run (spec
 // ui-provisioning §0 GET /api/runs/{id}). Polls every 2 s, SERIALLY (the next
@@ -12,15 +13,7 @@ const isFinal = (status) => status === 'success' || status === 'failure'
 const POLL_MS = 2000
 const LAST_RIG = 'gs.lastRunRig'     // the rig of the last run started from this browser
 
-export function fmtTime(t) {
-  if (t == null || t === '') return '—'
-  let d
-  if (typeof t === 'number') d = new Date(t > 1e12 ? t : t * 1000)
-  else d = new Date(t)
-  return isNaN(d.getTime()) ? String(t) : d.toLocaleString()
-}
-
-const KIND_LABEL = { provision: 'Provision', deploy: 'Deploy runtime', orchestrate: 'Deploy runtime' }
+export const KIND_LABEL = { provision: 'Provision', deploy: 'Deploy runtime', orchestrate: 'Deploy runtime' }
 const RESULT_STYLE = {
   ok: 'bg-ok/15 text-ok',
   changed: 'bg-amber-500/15 text-amber-300',
@@ -199,8 +192,8 @@ export function RunDrawer({ runId, onClose, onRunState }) {
 
         {run && (
           <div className="text-xs">
-            <Row k="started">{fmtTime(run.started)}</Row>
-            <Row k="finished">{isFinal(status) ? fmtTime(run.finished) : '— (in progress)'}</Row>
+            <Row k="started">{when(run.started)}</Row>
+            <Row k="finished">{isFinal(status) ? when(run.finished) : '— (in progress)'}</Row>
           </div>
         )}
 
@@ -238,10 +231,15 @@ export function RunDrawer({ runId, onClose, onRunState }) {
         {run && status === 'success' && (
           <div className="rounded border border-ok/40 bg-ok/10 p-3 text-xs" data-testid="run-result">
             <div className="font-semibold text-ok mb-1 text-sm">
-              {run.kind === 'provision' ? `${run.rig} is provisioned` : `runtime deployed on ${run.rig}`}
+              {run.kind === 'provision' ? `${run.rig} is provisioned`
+                : run.services?.state === 'unknown' ? `runtime installed on ${run.rig}`
+                : `runtime deployed on ${run.rig}`}
             </div>
+            {run.services && <Row k="services">{run.services.state === 'unknown'
+              ? <span className="text-amber-300">not checked: {run.services.detail}</span>
+              : <span className="text-ok">com answers{run.services.state === 'plaintext' ? ' (plaintext)' : ''}</span>}</Row>}
             {run.vpn_ip && <Row k="VPN IP"><span className="font-mono">{run.vpn_ip}</span></Row>}
-            {run.pki && <Row k="certificate until">{fmtTime(run.pki.not_after)}
+            {run.pki && <Row k="certificate until">{when(run.pki.not_after)}
               {run.pki.serial && <span className="text-muted font-mono"> · serial {String(run.pki.serial)}</span>}</Row>}
             {acc && <Row k="Mender"><span className={acc[1]}>{acc[0]}</span></Row>}
             {run.rig_class && <Row k="rig class">{run.rig_class}</Row>}

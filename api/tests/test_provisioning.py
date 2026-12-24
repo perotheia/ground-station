@@ -11,7 +11,7 @@ import pytest
 from conftest import GS_PUBKEY, KEY, FakeMender, new_pubkey, provision_log, wait_for
 
 AI64_ID = "94b200f0-edf7-432d-84d8-83d0ea49a750"
-AI64_VPN = "100.91.130.60"
+AI64_VPN = "100.64.0.60"
 
 
 def _add(client, **body):
@@ -41,7 +41,7 @@ def test_fleet_one_list(wire, com_calls):
     assert sk["source"] == "colony"
     assert sk["mender_id"] is None and sk["auth_status"] is None
     assert sk["rig_class"] == "opkg"                  # from the provision log (an older colony-api)
-    assert sk["vpn_ip"] == "100.105.15.20" and sk["role"] == "master"
+    assert sk["vpn_ip"] == "100.64.0.20" and sk["role"] == "master"
     assert sk["base_version"] == "0.3.0-trixie-arm64"
     assert sk["last_run"]["kind"] == "provision"
     for x in rows:
@@ -507,7 +507,7 @@ def test_deploy_runtime_uses_reachable_address(wire, colony, mender):
     # a colony-only rig (the SK): its provision's tailnet address
     colony.created.clear()
     r = c.post("/api/rigs/sk-tda4vm/deploy", json={"runtime_version": "0.3.0-trixie-arm64"}, headers=KEY)
-    assert r.status_code == 202 and colony.created[0]["host"] == "100.105.15.20"
+    assert r.status_code == 202 and colony.created[0]["host"] == "100.64.0.20"
     assert colony.created[0]["extra"]["ansible_user"] == "root"
     r = c.post("/api/rigs/no-such-rig/deploy", json={"runtime_version": "0.3.0"}, headers=KEY)
     assert r.status_code == 404
@@ -744,3 +744,40 @@ def test_mender_device_matches_identity_scope_only(wire, mender):
     assert rigs._mender_device("rig-x") is None
     mender.inv["real"] = {"id": "real", "attributes": [{"name": "device_id", "value": "rig-x", "scope": "identity"}]}
     assert rigs._mender_device("rig-x")["id"] == "real"
+
+
+# ── what a run may claim ─────────────────────────────────────────────────────
+def test_a_board_that_was_only_added_has_no_runtime(wire, colony, mender):
+    """A provision is told a runtime version only to know where the update modules come from."""
+    c = wire()
+    run_id = _add(c, name="ai64-new", runtime_version="0.3.0-trixie-arm64").json()["run_id"]
+    assert colony.journal[run_id]["extra"]["runtime_version"] == "0.3.0-trixie-arm64"
+    key = new_pubkey()
+    mender.add_pending("ai64-new", pubkey=key)
+    colony.finish(run_id, log=provision_log("ai64-new", vpn="100.64.0.77", mender_key=key), vpn_ip="100.64.0.77")
+    wait_for(lambda: c.get(f"/api/runs/{run_id}", headers=KEY).json()["status"] == "success")
+    row = next(r for r in c.get("/api/fleet?com=false", headers=KEY).json() if r["name"] == "ai64-new")
+    assert row["mender_id"] and row["base_version"] is None, row
+
+
+@pytest.mark.parametrize("answers, status", [
+    (["down", "mtls", "mtls"], "success"),          # it takes a moment
+    (["down"], "failure"),                          # never
+    (["mtls", "down"], "failure"),                  # started, then died
+    (["unknown"], "success"),                       # cannot be asked: said, and no verdict
+])
+def test_a_runtime_is_deployed_when_its_services_answer(wire, colony, mender, monkeypatch, answers, status):
+    from gs_api import com_client
+    c, left = wire(), list(answers)
+    monkeypatch.setattr(com_client, "com_state", lambda *a, **k: {
+        "state": left.pop(0) if len(left) > 1 else left[0], "detail": "as told"})
+    run_id = c.post("/api/rigs/ai64-proto/deploy", json={"runtime_version": "0.3.0-trixie-arm64"},
+                    headers=KEY).json()["run_id"]
+    colony.finish(run_id)
+    j = wait_for(lambda: (lambda v: v if v["status"] in ("success", "failure") else None)(
+        c.get(f"/api/runs/{run_id}", headers=KEY).json()))
+    assert j["status"] == status and j["services"]["state"] == answers[-1]
+    if status == "failure":
+        assert "do not answer" in j["error"]["message"] and j["error"]["task"]
+    row = next(r for r in c.get("/api/fleet?com=false", headers=KEY).json() if r["name"] == "ai64-proto")
+    assert row["last_run"]["status"] == status

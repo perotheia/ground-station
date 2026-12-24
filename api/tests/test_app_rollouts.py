@@ -253,3 +253,36 @@ def test_a_pending_rollout_shows_only_its_targets(wire, mender, colony):
     mender._req = lambda *a, **k: (200, b"[]", {})
     ecu = c.get(f"/api/deployments/{dep}/rollout", headers=KEY).json()["ecu"]
     assert [e["device"] for e in ecu] == [AI64_ID]
+
+
+def test_the_second_device_of_a_rollout_may_come_late(wire, mender, colony):
+    """Mender lists a device once it has asked. The first one ended before the second had asked: its result was
+    kept as the whole list, and the second stayed "pending" for ever, also when it had failed."""
+    _wc(mender)
+    late = _second_rig(mender, colony, base="0.3.0-trixie-arm64")
+    c = wire()
+    r = _roll(c, "wc-0.1.1-trixie-arm64", [AI64_ID, late])
+    assert r.status_code == 201, r.text
+    dep = r.json()["id"]
+
+    def look():
+        o = c.get(f"/api/deployments/{dep}/outcome", headers=KEY).json()
+        c.get(f"/api/devices/{late}/history", headers=KEY)          # the other reader of the same list
+        return o["final"], {d["id"]: d["outcome"] for d in o["devices"]}
+    mender.report(dep, AI64_ID, "success")
+    assert look() == (False, {AI64_ID: "success", late: "in_progress"})
+    mender.report(dep, late, "failure", log=ROLLBACK_LOG)
+    assert look() == (True, {AI64_ID: "success", late: "rolled_back"})
+
+
+def test_the_same_rollout_again_has_a_name_of_its_own(wire, mender, monkeypatch):
+    from gs_api.routers import deployments
+    _wc(mender)
+    c = wire()
+    names = []
+    for t in (1798149000, 1798149060):
+        monkeypatch.setattr(deployments.time, "gmtime", lambda *_a, _t=t: __import__("datetime").datetime.fromtimestamp(
+            _t, __import__("datetime").timezone.utc).timetuple())
+        names.append(_roll(c, "wc-0.1.0-trixie-arm64", [AI64_ID]).json()["name"])
+    assert names == ["gs-ui:wc-0.1.0-trixie-arm64:ai64-proto:20261224T215000Z",
+                     "gs-ui:wc-0.1.0-trixie-arm64:ai64-proto:20261224T215100Z"]

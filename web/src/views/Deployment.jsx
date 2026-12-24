@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { deviceLabel } from '../device'
 import { api } from '../api'
+import { whenShort, zone } from '../time'
 import { usePoll, useDeploymentDevices } from '../App'
 import { AddDeviceModal } from '../components/AddDeviceModal'
 
@@ -207,7 +208,7 @@ function TargetDetails({ dev }) {
 // the operator follows progress per layer: pending → installing → OK/NOK.
 const ACTION_LABEL = {
   provision:   ['Provision', 'etcd / network / mender'],
-  orchestrate: ['Orchestrate', 'runtime + services (base)'],
+  orchestrate: ['Deploy runtime', 'runtime + services (base)'],
   cleanup:     ['Cleanup', 'remove software'],
 }
 // lifecycle → {text, color}. colony: pending/inprogress/finished(+stats);
@@ -365,7 +366,7 @@ function ActionHistory({ targetName, targetId }) {
       <div className="flex-1 overflow-auto">
         <table className="w-full">
           <thead className="sticky top-0 bg-sidebar/60">
-            <tr><th className="th">Plane</th><th className="th">Action</th><th className="th">Date</th><th className="th">Status</th><th className="th text-right">Act</th></tr>
+            <tr><th className="th">Plane</th><th className="th">Action</th><th className="th">Date ({zone()})</th><th className="th">Status</th><th className="th text-right">Act</th></tr>
           </thead>
           <tbody className="divide-y divide-edge/40">
             {groups.map(({ k, items }) => {
@@ -385,7 +386,7 @@ function ActionHistory({ targetName, targetId }) {
                   <td className="cell"><span className="badge bg-slate-500/20 text-slate-300">deploy</span></td>
                   <td className="cell text-xs"><span className="text-slate-100">{open[k] ? '▾' : '▸'} Deployment</span>
                     <span className="block text-[10px] text-muted font-mono">{k.split('@')[0]} · {items.length} action(s)</span></td>
-                  <td className="cell text-[11px] text-muted">{fmtTs(Math.max(...items.map(epochOf)))}</td>
+                  <td className="cell text-[11px] text-muted">{whenShort(Math.max(...items.map(epochOf)))}</td>
                   <td className="cell text-xs" style={{ color: worstColor }}>{worst}</td>
                   <td className="cell text-right">
                     <CancelBtn live={anyLive} title="cancel all live actions in this deployment"
@@ -404,7 +405,7 @@ function ActionHistory({ targetName, targetId }) {
                     <td className={`cell ${single ? '' : 'pl-5'}`}><span className={`badge ${d.authority === 'base' ? 'bg-violet-500/15 text-violet-300' : 'bg-cyan-500/15 text-cyan-300'}`}>{d.authority || 'app'}</span></td>
                     <td className="cell text-xs"><span className="text-slate-200">{a.name}</span>
                       {a.sub && <span className="block text-[10px] text-muted font-mono">{a.sub}</span>}</td>
-                    <td className="cell text-[11px] text-muted">{fmtTs(d.created || d.created_ts)}</td>
+                    <td className="cell text-[11px] text-muted">{whenShort(d.created || d.created_ts)}</td>
                     <td className="cell text-xs" style={{ color: lc.color }}>
                       {live && <span className="inline-block w-1.5 h-1.5 rounded-full mr-1 animate-pulse" style={{ background: lc.color }} />}
                       {lc.text}
@@ -422,12 +423,6 @@ function ActionHistory({ targetName, targetId }) {
       </div>
     </div>
   )
-}
-
-function fmtTs(c) {
-  if (c == null) return ''
-  if (typeof c === 'number') return new Date(c * 1000).toISOString().slice(5, 16).replace('T', ' ')
-  return String(c).slice(5, 16).replace('T', ' ')
 }
 
 // ── Column 2 (P4): Distributions — pick a PREPARED distribution to deploy ────

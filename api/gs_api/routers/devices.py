@@ -820,7 +820,7 @@ def device_timeline(device_id: str) -> dict:
         if st == 200:
             for d in json.loads(data or b"[]"):
                 try:
-                    dlist = deployment_device_list(m, d.get("id"))
+                    dlist = deployment_device_list(m, d.get("id"), d.get("status"))
                 except Exception as e:  # noqa: BLE001
                     errors["app"] = f"device list of {d.get('id')}: {e}"
                     continue

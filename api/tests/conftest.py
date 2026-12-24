@@ -1,5 +1,5 @@
 """Fakes for the two upstreams (Mender, colony-api) built from the recorded GS answers in
-/bigdata/work/architect/ui-test/api/*.json, and an app factory that wires them in."""
+tests/recordings/*.json, and an app factory that wires them in."""
 from __future__ import annotations
 
 import copy
@@ -16,7 +16,8 @@ os.environ.setdefault("GS_API_KEY", "test-key")
 os.environ.pop("TS_API_TOKEN", None)
 os.environ.pop("TS_API_TOKEN_FILE", None)
 
-FIXTURES = Path(os.environ.get("GS_UI_FIXTURES", "/bigdata/work/architect/ui-test/api"))
+# made up, in the shape the live servers answer; GS_UI_FIXTURES: a folder with real recordings of the same names
+FIXTURES = Path(os.environ.get("GS_UI_FIXTURES") or Path(__file__).parent / "recordings")
 KEY = {"X-GS-Key": "test-key"}
 GS_PUBKEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDtestkey colony@gs"
 
@@ -382,6 +383,9 @@ def wire(monkeypatch, mender, colony, com_calls):
     monkeypatch.setattr(rigs, "ACCEPT_POLL", 0.02)
     monkeypatch.setattr(rigs, "ACCEPT_TIMEOUT", 0.5)
     monkeypatch.setattr(rigs, "TAG_RETRIES", 2)
+    monkeypatch.setattr(rigs, "SERVICES_TIMEOUT", 0.2)
+    monkeypatch.setattr(rigs, "SERVICES_POLL", 0.02)
+    monkeypatch.setattr(rigs, "SERVICES_AGAIN", 0.02)
     rigs.reset_state()
 
     def make_client():

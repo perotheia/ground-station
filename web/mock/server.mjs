@@ -347,7 +347,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (refused.length) return send(res, 422, { detail: 'runtime mismatch: ' + refused.join('; ') })
     const dep = { id: `dep-${String(state.deps.length + 1).padStart(3, '0')}-${Math.random().toString(16).slice(2, 10)}`,
-      name: b.name || `gs-ui:${art.name}:${targets.map((r) => r.name).join('+')}`, artifact_name: art.name,
+      name: b.name || `gs-ui:${art.name}:${targets.map((r) => r.name).join('+')}:${new Date().toISOString().replace(/[-:]|\.\d+/g, '')}`, artifact_name: art.name,
       created: Date.now(), devices: targets.map((r) => ({ id: r.mender_id, name: r.name })) }
     state.deps.push(dep)
     return send(res, 201, { id: dep.id, name: dep.name, artifact_name: art.name, kind: art.kind, signed: art.signed,

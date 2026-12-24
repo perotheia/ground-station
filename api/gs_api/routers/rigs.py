@@ -54,6 +54,9 @@ ACCEPT_TIMEOUT = 120.0               # wait for the device's pending auth set af
 ACCEPT_POLL = 5.0
 TAG_RETRIES = 6                      # the inventory record appears shortly after the accept
 RESUME_WINDOW = 600.0                # after a restart, resume followers of runs finished this recently
+SERVICES_TIMEOUT = 60.0              # after a runtime is laid: how long its com may take to answer
+SERVICES_POLL = 3.0
+SERVICES_AGAIN = 6.0                 # and it must answer once more after this: started and died is not "deployed"
 COM_TTL = 10.0                       # fleet: com state cache
 TOTAL_ESTIMATE = {"provision": 110, "orchestrate": 60, "cleanup": 25}
 
@@ -255,8 +258,19 @@ def _status(rec: dict) -> str:
     st = runlog.colony_outcome(rec)
     f = _follow.get(rec.get("id"))
     if st == "success" and f and f["active"]:
-        return "running"                 # the GS half (Mender accept + tags) is still going
+        return "running"                 # the GS half (Mender accept + tags, the services' answer) is still going
+    if st == "success" and _silent(rec):
+        return "failure"                 # laid, but nothing of it answers
     return st
+
+
+def _silent(rec: dict) -> dict | None:
+    """The error of a runtime that was laid and whose services do not answer (None otherwise)."""
+    sv = (_follow.get(rec.get("id")) or {}).get("services") or {}
+    if sv.get("state") != "down":
+        return None
+    return {"task": "ask com for the machine's services",
+            "message": f"the runtime is installed, but its services do not answer: {sv.get('detail') or ''}".rstrip(": ")}
 
 
 def run_summary(rec: dict) -> dict:
@@ -266,6 +280,8 @@ def run_summary(rec: dict) -> dict:
     err = None
     if status == "failure" and (prog.get("failed_task") or prog.get("failed_msg")):
         err = {"task": prog.get("failed_task"), "message": prog.get("failed_msg") or ""}
+    elif status == "failure":
+        err = _silent(rec)
     return {"run_id": rec.get("id"), "rig": rec.get("rig"), "kind": rec.get("kind"), "status": status,
             "created": rec.get("created"), "started": rec.get("started"), "finished": rec.get("finished"),
             "error": err, "vpn_ip": rec.get("vpn_ip"), "pki": rec.get("pki") or None,
@@ -283,7 +299,8 @@ def run_view(col, rec: dict) -> dict:
     tasks = parsed["tasks"]
     current = prog.get("current_task") or parsed["current"]
     if status == "running" and runlog.colony_outcome(rec) == "success":
-        current = "accept the device in Mender + write its tags"
+        current = ("accept the device in Mender + write its tags" if rec.get("kind") == "provision"
+                   else "ask com for the machine's services")
     done = prog.get("tasks_done")
     if not isinstance(done, int):
         done = len(tasks)
@@ -294,6 +311,8 @@ def run_view(col, rec: dict) -> dict:
     if status == "failure":
         if prog.get("failed_task") or prog.get("failed_msg"):
             error = {"task": prog.get("failed_task"), "message": prog.get("failed_msg") or ""}
+        elif runlog.colony_outcome(rec) == "success":
+            error = _silent(rec)
         elif parsed["error"]:
             error = parsed["error"]
         else:
@@ -326,6 +345,8 @@ def run_view(col, rec: dict) -> dict:
             out["note"] = f["note"]
     elif f.get("mirrored") is not None:
         out["mirrored"] = f["mirrored"]
+    if f.get("services"):
+        out["services"] = f["services"]
     return out
 
 
@@ -466,6 +487,32 @@ def _after_orchestrate(col, rec: dict, f: dict) -> None:
     if dev:
         from .deployments import _mirror_base_state
         f["mirrored"] = _mirror_base_state(settings(), rec.get("rig") or "", rec, dev.get("id"))
+    f["services"] = _services_answer(rec)
+
+
+def _services_answer(rec: dict) -> dict:
+    """What com on the board says after a runtime was laid: {state, detail}. The play ends when the supervisor
+    was STARTED; "down" here means that nothing answers within SERVICES_TIMEOUT, or no longer after
+    SERVICES_AGAIN. A zonal machine has no com of its own, and a board this GS has no certificate for cannot be
+    asked: "unknown", with the reason."""
+    if (rec.get("extra") or {}).get("role") == "zonal":
+        return {"state": "unknown", "detail": "a zonal machine has no com of its own: not asked"}
+    if not rec.get("host"):
+        return {"state": "unknown", "detail": "colony recorded no address: not asked"}
+    target = f"{rec['host']}:{addressing.COM_PORT}"
+    deadline = time.time() + SERVICES_TIMEOUT
+    while True:
+        st = com_client.com_state(target)
+        if st["state"] != "down":
+            break
+        if time.time() >= deadline:
+            return st
+        time.sleep(SERVICES_POLL)
+    time.sleep(SERVICES_AGAIN)
+    again = com_client.com_state(target)
+    if again["state"] == "down":
+        again["detail"] = f"they answered once and then no more: {again.get('detail') or ''}"
+    return again
 
 
 def _run_follower(run_id: str) -> None:
@@ -900,7 +947,7 @@ def fleet(response: Response, com: bool = True) -> list:
             "address": attrs.get("local_ip") or (prov or {}).get("host"),
             "vpn_ip": attrs.get("remote_ip") or (prov or {}).get("vpn_ip"),
             "base_version": attrs.get("base_version") or (
-                ((_last([d for d in runs if d.get("kind") in ("provision", "orchestrate")], ok=True) or {})
+                ((_last(runs, "orchestrate", ok=True) or {})
                  .get("extra") or {}).get("runtime_version")),
             "last_run": _last_run(runs),
             "_target": addressing.reachable_ip(dev) if dev else None,
@@ -910,7 +957,7 @@ def fleet(response: Response, com: bool = True) -> list:
         if rig in seen:
             continue
         prov = _last(runs, "provision", ok=True) or _last(runs, "provision")
-        okrun = _last([d for d in runs if d.get("kind") in ("provision", "orchestrate")], ok=True)
+        okrun = _last(runs, "orchestrate", ok=True)      # a provision lays no runtime
         cls = (prov or {}).get("rig_class")
         if prov and cls is None and prov.get("status") == "finished":
             cls = _rig_class(col, prov)[0]
