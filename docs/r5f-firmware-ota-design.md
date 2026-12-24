@@ -41,7 +41,7 @@ Coexistence with the app SWP: a firmware deployment and an app deployment never 
 (Mender runs one deployment per device; the GS also refuses to create a second while one is pending).
 
 ## Builder
-chariot's Zephyr build (`<account>/zephyr` ai64, ArduPilot branch ai64) produces the ELF; a small
+The vehicle workspace's Zephyr build (the `zephyr` repository, ai64; ArduPilot branch ai64) produces the ELF; a small
 `theia release-fw` (or a script in the firmware repo) writes `fw.json` + the Mender artifact with
 `mender-artifact write module-image -T theia-fw`, signs it, uploads like a SWP. No keys inside (no-keys gate).
 
