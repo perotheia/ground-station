@@ -2,7 +2,7 @@
 
 The theia-native analog of another project's cloud-provisioning tool. A **centralized**
 enrollment utility provisions a rig's identity (UUID/VIN) + PKI creds + an
-optional Tailscale VPN auth key. mosaic does this over nested SSH through a
+optional Tailscale VPN auth key. That tool does this over nested SSH through a
 ground station; **we do it over com gRPC** (`:7700`), so it's not a local debug
 tool (that's rtdb) — it runs where the fleet manager lives.
 
