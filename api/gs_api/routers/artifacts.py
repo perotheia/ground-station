@@ -2,7 +2,7 @@
 
 GET /api/artifacts lists every artifact uploaded to the Mender server, one summary row each:
 name, app, version, abi, device types, signed, size, created, the theia kind (theia-swp /
-theia-app / theia-release, from the update type) and the runtime the artifact needs.
+theia-release, from the update type) and the runtime the artifact needs.
 
 The runtime requirement (G3). `theia release-swp` puts `requires_runtime` in the PAYLOAD
 (requires_runtime.txt) and in the S3 plane index, but writes no Mender provides/depends/meta-data
@@ -24,8 +24,8 @@ from ..settings import settings
 
 router = APIRouter(prefix="/api/artifacts", tags=["artifacts"])
 
-THEIA_KINDS = ("theia-swp", "theia-app", "theia-release")
-APP_KINDS = ("theia-swp", "theia-app")          # an application SWP: the runtime gate applies
+THEIA_KINDS = ("theia-swp", "theia-release")
+APP_KINDS = ("theia-swp",)          # an application SWP: the runtime gate applies
 
 # <app>-<semver>[-<rest>]; rest is the abi when it looks like one (trixie-arm64, amd64, ...)
 _NAME_RE = re.compile(r"^(?P<app>.+?)-(?P<ver>\d+\.\d+(?:\.\d+)?)(?:-(?P<rest>.+))?$")

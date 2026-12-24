@@ -286,3 +286,15 @@ def test_the_same_rollout_again_has_a_name_of_its_own(wire, mender, monkeypatch)
         names.append(_roll(c, "wc-0.1.0-trixie-arm64", [AI64_ID]).json()["name"])
     assert names == ["gs-ui:wc-0.1.0-trixie-arm64:ai64-proto:20261224T215000Z",
                      "gs-ui:wc-0.1.0-trixie-arm64:ai64-proto:20261224T215100Z"]
+
+
+def test_what_theia_update_says_is_shown():
+    """The words of the board's theia-update (0.3.3), as a rig's Mender log had them on 2026-12-24."""
+    from gs_api.routers.deployments import failure_lines, rolled_back_to
+    said = "2026-12-24 22:31:20.1 +0000 UTC info: Update Module output ({}): theia-update: {}\n"
+    refused = said.format("stderr", "REFUSED: 'greeter' would not start: bin/greeter is not in the release") + said.format(
+        "stdout", "nothing to take back: the board still runs releases/runtime-0.3.3-amd64")
+    assert rolled_back_to(refused) is None
+    assert failure_lines(refused) == ["error: theia-update: REFUSED: 'greeter' would not start: bin/greeter is not in the release"]
+    cut = said.format("stdout", "ROLLBACK current -> releases/services-0.2.0-amd64 (the update stopped at 'checking')")
+    assert rolled_back_to(cut) == "services-0.2.0-amd64" and "stopped at 'checking'" in failure_lines(cut)[0]
