@@ -305,7 +305,7 @@ def test_a_rollout_says_whom_it_waits_for(wire, mender, colony):
     mender.report(dep, on, "success")
     o = outcome()                                                        # the other one never asks
     assert o["final"] is False and [w["id"] for w in o["waiting"]] == [off]
-    mender.deps[dep]["dep"]["status"] = "aborted"                        # a person ends the wait
+    mender.deps[dep]["dep"]["status"] = "finished"      # a person ends the wait: Mender writes that, not "aborted"
     o = outcome()
     assert o["waiting"] == [] and o["final"] is True                     # it read "in progress" for ever
     assert o["outcome"] == "aborted"                                     # and not "success": one was never reached

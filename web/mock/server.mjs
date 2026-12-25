@@ -223,7 +223,7 @@ function depView(dep) {
   for (const d of devs) stats[d.status] = (stats[d.status] || 0) + 1
   const t = Date.now() - dep.created
   return { id: dep.id, name: dep.name, artifact_name: dep.artifact_name,
-    status: done ? (dep.aborted ? 'aborted' : 'finished') : t < PENDING_MS ? 'pending' : 'inprogress',
+    status: done ? 'finished' : t < PENDING_MS ? 'pending' : 'inprogress',
     created: new Date(dep.created).toISOString(), finished: done ? devs[0]?.finished : null,
     statistics: stats, outcome: overall, final: done, devices: devs,
     // as gs-api: whom the deployment still waits for (not asked since it was made), and its age

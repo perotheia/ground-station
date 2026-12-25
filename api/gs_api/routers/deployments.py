@@ -446,9 +446,10 @@ def deployment_outcome(dep_id: str) -> dict:
         pass                                   # names are cosmetic
     seen = {r.get("id") for r in rows}
     devs = []
-    # a target Mender does not list has not asked. Once the deployment was ended by hand it never will be
-    # handed it: it is `aborted`, not `pending` (it read "in progress" for ever, also after the Abort)
-    never = "aborted" if dep.get("status") == "aborted" else "pending"
+    # a target Mender does not list has not asked. Mender ends a deployment by itself only when every target has
+    # a result, so in an ended one it was a person's Abort (recorded as `finished`), and this device is never
+    # handed it: `aborted`, not `pending` (it read "in progress" for ever)
+    never = "aborted" if dep.get("status") in ("finished", "aborted") else "pending"
     for r in list(rows) + [{"id": i, "status": never} for i in _target_ids(dep) if i not in seen]:
         st = r.get("status") or "pending"
         devs.append({"id": r.get("id"), "name": names.get(r.get("id"), r.get("id")), "status": st,

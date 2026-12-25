@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react'
-import { deviceLabel } from '../device'
+import { deviceLabel, reachedNobody } from '../device'
 import { Overlay } from '../components/Overlay'
 import { api } from '../api'
 import { whenShort, zone } from '../time'
@@ -228,7 +228,7 @@ function lifecycle(d) {
     const s = d.statistics?.status || {}
     // A Mender deployment that was cancelled reports finished with aborted>0 (and
     // often noartifact>0) — NOT a success. Count aborted/failure/noartifact as bad.
-    if ((s.aborted || 0) > 0) return _CANCELLED
+    if ((s.aborted || 0) > 0 || reachedNobody(d)) return _CANCELLED
     if ((s.failure || 0) > 0 || (s.noartifact || 0) > 0) return _NOK
     return _OK
   }

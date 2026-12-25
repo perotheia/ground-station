@@ -2,7 +2,7 @@
 //     cd web && node --test tests/device_test.mjs
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { lastAsked, ago, deviceLabel } from '../src/device.js'
+import { lastAsked, ago, deviceLabel, reachedNobody } from '../src/device.js'
 
 const at = (iso) => Date.parse(iso)
 
@@ -54,4 +54,14 @@ test('two devices of one host name are told apart in an outcome row as on the fl
   assert.equal(a, '52:54:00:00:00:01 · 9bfdaec6')
   assert.notEqual(a, b)
   assert.equal(deviceLabel({ id: '94b200f0-3333', name: 'ai64-proto', own_name: 'ai64-proto', mac: null }), 'ai64-proto · 94b200f0')
+})
+
+test('a rollout ended before any device was given it is not a success', () => {
+  const none = { aborted: 0, success: 0, failure: 0, pending: 0 }
+  assert.equal(reachedNobody({ status: 'finished', statistics: { status: none, total_size: 0 } }), true)
+  assert.equal(reachedNobody({ status: 'finished', statistics: none }), true)
+  assert.equal(reachedNobody({ status: 'finished', statistics: { status: { ...none, success: 1 } } }), false)
+  assert.equal(reachedNobody({ status: 'pending', statistics: { status: none } }), false)
+  assert.equal(reachedNobody({ status: 'finished' }), false)                       // no counts: nothing is said
+  assert.equal(reachedNobody({ status: 'finished', authority: 'base', statistics: { status: none } }), false)
 })

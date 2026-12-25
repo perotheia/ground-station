@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react'
-import { deviceLabel, deviceName, lastAsked } from '../device'
+import { deviceLabel, deviceName, lastAsked, reachedNobody } from '../device'
 import { LastAsked } from '../components/LastAsked'
 import { Overlay } from '../components/Overlay'
 import { Empty, emptyWhy } from '../components/Empty'
@@ -496,7 +496,7 @@ export function Rollouts() {
                   <td className="cell text-sm">{d.name}</td>
                   <td className="cell"><span className="badge bg-slate-500/15 text-slate-300">{d.artifact_name}</span></td>
                   <td className="cell text-xs" title={`deployment: ${d.status}`}>
-                    {deviceOutcome(depDevices[d.id], d.status)}</td>
+                    {deviceOutcome(depDevices[d.id], reachedNobody(d) ? 'ended: no device was given it' : d.status)}</td>
                   <td className="cell">{bar(d.statistics?.status || d.statistics)}</td>
                   <td className="cell text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                     <button className="icon-btn" title={done ? 'finished' : 'abort'}

@@ -29,6 +29,13 @@ export function lastAsked(d, now = Date.now()) {
   return { text: `last asked ${date}`, silent: days === 1 && now % DAY_MS < GRACE_MS ? null : true, at }
 }
 
+// Ended before any device was given it: a person's Abort, which Mender records as `finished` with every count 0.
+// Not a success. (Colony's jobs count their one board; a row without counts says nothing here.)
+export function reachedNobody(d) {
+  const n = Object.values(d.statistics?.status || d.statistics || {}).filter((v) => typeof v === 'number')
+  return d.status === 'finished' && d.authority !== 'base' && n.length > 0 && n.every((v) => v === 0)
+}
+
 // "14 min", "3 h", "2 days": how long ago, from seconds
 export function ago(s) {
   if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`
