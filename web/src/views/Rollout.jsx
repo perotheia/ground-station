@@ -115,13 +115,15 @@ function overallText(o) {
 function DeviceOutcomes({ outcome, onEnd, ending }) {
   const devs = outcome?.devices || []
   const waits = !!waitingText(outcome)
+  // to end a rollout takes back what is being installed too: offered as an end of the WAITING only when nothing is
+  const atWork = devs.some((d) => d.outcome === 'in_progress' && d.status !== 'pending')
   return (
     <div data-testid="rollout-outcome" data-outcome={outcome?.outcome || 'loading'}>
       <div className="text-xs uppercase tracking-wide text-muted mb-2">Devices · progress and outcome</div>
       <div className={`rounded border px-3 py-2 text-sm mb-2 ${OUTCOME_STYLE[outcome?.outcome] || 'border-edge text-muted'}`}
            data-testid="rollout-outcome-text" data-waiting={String(waits)}>
         {overallText(outcome)}
-        {waits && onEnd && (
+        {waits && !atWork && onEnd && (
           <button className="btn-ghost text-xs ml-3 border border-sky-500/40" disabled={ending} onClick={onEnd}
                   data-testid="rollout-end-wait"
                   title="ends the rollout: a device that has not asked is not given it any more">

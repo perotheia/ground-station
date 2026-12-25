@@ -219,6 +219,9 @@ def run():
             if outcome_of(page) not in ("in_progress", "loading", None):
                 break
             time.sleep(0.3)
+        st = dev.get_attribute("data-status")          # the page may have moved between the two readings above
+        if st and seen[-1:] != [st]:
+            seen.append(st)
         check("live progress: the device status moves (pending -> downloading/installing -> success)",
               any(s in seen for s in ("downloading", "installing")) and seen[-1] == "success", seen)
         out = outcome_of(page)

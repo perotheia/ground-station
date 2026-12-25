@@ -171,6 +171,28 @@ def run():
               t.startswith("not begun: waiting for ai64-off") and "2 h ago" in t, t)
         shot(page, "rollout-not-begun")
 
+        # ── 3b. beside a device at work: to end the rollout would take that one back too ──
+        at_work = [True]
+
+        def one_at_work(route):               # the mock's devices end within seconds, however old the rollout is
+            r = route.fetch()
+            o = r.json()
+            o["devices"].append({**o["devices"][0], "id": "at-work", "name": "ai64-busy", "own_name": "ai64-busy",
+                                 "status": "installing" if at_work[0] else "success",
+                                 "outcome": "in_progress" if at_work[0] else "success"})
+            route.fulfill(response=r, json=o)
+        page.route("**/api/deployments/*/outcome", one_at_work)
+        detail = page.get_by_test_id("rollout-detail")
+        expect(detail.get_by_test_id("ro-device-ai64-busy")).to_be_visible(timeout=12000)
+        check("another device still installs: whom it waits for is said, with no button to stop waiting",
+              "waiting for ai64-off" in detail.get_by_test_id("rollout-outcome-text").inner_text()
+              and detail.get_by_test_id("rollout-end-wait").count() == 0)
+        shot(page, "rollout-waiting-beside-one-at-work")
+        at_work[0] = False
+        expect(detail.get_by_test_id("ro-device-ai64-busy")).to_have_attribute("data-status", "success", timeout=12000)
+        check("control: that one has ended: the button is there", detail.get_by_test_id("rollout-end-wait").count() == 1)
+        page.unroute("**/api/deployments/*/outcome")
+
         # ── 4. the same rule in the phased dialog and in the fleet's drawer ──
         page.reload()
         nav(page, "Rollouts")
