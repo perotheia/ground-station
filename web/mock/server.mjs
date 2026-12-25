@@ -190,9 +190,17 @@ function depDevice(dep, d, now = Date.now()) {
   const t = now - dep.created
   const art = state.artifacts.find((a) => a.name === dep.artifact_name) || {}
   const fin = new Date(dep.created + ROLLOUT_MS).toISOString()
-  const row = { id: d.id, name: d.name, status: 'pending', outcome: 'in_progress', rolled_back_to: null, reason: [],
+  const rig = Object.values(state.rigs).find((r) => r.mender_id === d.id) || {}
+  const row = { id: d.id, name: d.name, own_name: d.name, mac: null, status: 'pending', outcome: 'in_progress',
+                rolled_back_to: null, reason: [],
                 started: t >= PENDING_MS ? new Date(dep.created + PENDING_MS).toISOString() : null, finished: null }
-  if (dep.aborted && dep.aborted <= now) return { ...row, status: 'aborted', outcome: 'aborted', finished: new Date(dep.aborted).toISOString() }
+  if (dep.aborted && dep.aborted <= now) {
+    // what had ended before the Abort keeps its result; the rest, a device that never asked too, is aborted
+    const was = depDevice({ ...dep, aborted: null }, d, dep.aborted)
+    return was.outcome !== 'in_progress' ? was
+      : { ...row, status: 'aborted', outcome: 'aborted', finished: new Date(dep.aborted).toISOString() }
+  }
+  if (rig._off) return { ...row, started: null }      // switched off: it never asks, so it is never handed it
   if (t < PENDING_MS) return row
   if (!art.signed) {
     if (t < PENDING_MS + 1500) return { ...row, status: 'downloading' }
@@ -209,14 +217,18 @@ function depView(dep) {
   const outs = devs.map((d) => d.outcome)
   const done = !outs.includes('in_progress')
   const overall = !done ? 'in_progress' : outs.every((o) => o === 'success') ? 'success'
-    : outs.includes('failure') ? 'failure' : outs.includes('rolled_back') ? 'rolled_back' : outs[0]
+    : outs.includes('failure') ? 'failure' : outs.includes('rolled_back') ? 'rolled_back'
+    : outs.includes('aborted') ? 'aborted' : outs[0]
   const stats = {}
   for (const d of devs) stats[d.status] = (stats[d.status] || 0) + 1
   const t = Date.now() - dep.created
   return { id: dep.id, name: dep.name, artifact_name: dep.artifact_name,
     status: done ? (dep.aborted ? 'aborted' : 'finished') : t < PENDING_MS ? 'pending' : 'inprogress',
     created: new Date(dep.created).toISOString(), finished: done ? devs[0]?.finished : null,
-    statistics: stats, outcome: overall, final: done, devices: devs }
+    statistics: stats, outcome: overall, final: done, devices: devs,
+    // as gs-api: whom the deployment still waits for (not asked since it was made), and its age
+    waiting: done ? [] : devs.filter((d) => d.status === 'pending').map((d) => ({ id: d.id, name: d.name })),
+    age_s: Math.max(0, Math.floor(t / 1000)) }
 }
 const STEP = { downloading: 'laying', installing: 'checking' }
 
@@ -281,15 +293,17 @@ function fleetRow(r) {
     vpn_ip: r.vpn_ip, base_version: r.base_version,
     last_run: last ? { run_id: last.run_id, kind: last.kind, status: last.status, finished: last.finished } : null,
     com: r.com, artifact: r.artifact, vehicle: r.vehicle || null, replaced: false,
+    last_asked: r.last_asked || null,
   }
 }
 
 function menderDevices() {
   return Object.values(state.rigs).filter((r) => r.mender_id).map((r) => ({
-    id: r.mender_id, name: r.name, fleet: 'theia-rig', group: r.name === 'ai64-proto' ? 'lab' : null,
+    id: r.mender_id, name: r.name, fleet: 'theia-rig', group: r.group ?? (r.name === 'ai64-proto' ? 'lab' : null),
     base_version: r.base_version, artifact: r.artifact, health: r.name === 'ai64-proto' ? 'ok' : null,
     sm_state: r.name === 'ai64-proto' ? 'Running' : null, ucm_version: null, auth_status: r.auth_status,
     attributes: { os: 'Debian GNU/Linux 13 (trixie)', kernel: 'Linux 6.12 aarch64' }, connected: 'mender+com',
+    last_asked: r.last_asked || null,
   }))
 }
 
@@ -340,9 +354,20 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, {})
   }
   // the store refuses (?down=1); a release of Theia in Mender, on ai64-lab (?release=1); N devices that wait
-  // (?waiting=N); the device lists of deployments fail (?lists=1)
+  // (?waiting=N); the device lists of deployments fail (?lists=1); an accepted device that was switched off
+  // three days ago, ai64-off, beside ai64-proto which asked today (?silent=1); every deployment made N seconds
+  // earlier than it was (?older=N)
   if (p === '/__mock/set') {
     const q = url.searchParams
+    if (q.get('silent') === '1') {
+      state.rigs['ai64-proto'].last_asked = new Date().toISOString()
+      state.rigs['ai64-off'] = { name: 'ai64-off', mender_id: 'mock-0ff00000', auth_status: 'accepted', role: 'zonal',
+        address: '10.0.0.147', vpn_ip: null, base_version: '0.3.1-trixie-arm64', artifact: null, _applied: true, _off: true,
+        group: 'lab',
+        last_asked: new Date(Date.now() - 3 * 86400e3).toISOString(),
+        com: { state: 'down', detail: 'connection refused on :7700' } }
+    }
+    if (q.has('older')) for (const d of state.deps) d.created -= Number(q.get('older')) * 1000
     if (q.has('down')) state.storeDown = q.get('down') === '1'
     if (q.has('lists')) state.listsFail = q.get('lists') === '1'
     if (q.get('release') === '1') {
@@ -486,7 +511,8 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/health') return send(res, 200, { ok: true })
     if (p === '/api/devices') {
       const st = url.searchParams.get('status')
-      const devs = menderDevices().filter((d) => !st || st === 'any' || d.auth_status === st)
+      const grp = url.searchParams.get('group')
+      const devs = menderDevices().filter((d) => (!st || st === 'any' || d.auth_status === st) && (!grp || d.group === grp))
       return send(res, 200, { devices: devs, count: devs.length })
     }
     if (p === '/api/devices/groups/list') return send(res, 200, { groups: [{ name: 'lab' }] })

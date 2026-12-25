@@ -188,15 +188,19 @@ def test_rollout_outcome_rolled_back(wire, mender):
 
     o = outcome()                         # the device has not checked in yet: pending, from the target list
     assert o["outcome"] == "in_progress" and o["final"] is False
-    assert o["devices"] == [{"id": AI64_ID, "name": "ai64-proto", "status": "pending", "outcome": "in_progress",
+    assert o["devices"] == [{"id": AI64_ID, "name": "ai64-proto", "own_name": "ai64-proto", "mac": None,
+                             "status": "pending", "outcome": "in_progress",
                              "rolled_back_to": None, "still_on": None, "reason": [], "started": None, "finished": None}]
+    assert o["waiting"] == [{"id": AI64_ID, "name": "ai64-proto"}] and o["age_s"] > 0   # it has not asked yet
     mender.report(dep, AI64_ID, "installing")
     o = outcome()
     assert o["devices"][0]["status"] == "installing" and o["final"] is False
+    assert o["waiting"] == []                                    # it asked: in progress, waited for no more
     mender.report(dep, AI64_ID, "failure", log=ROLLBACK_LOG)
     o = outcome()
     d = o["devices"][0]
     assert o["outcome"] == "rolled_back" and o["final"] is True and o["status"] == "finished"
+    assert o["waiting"] == []
     assert d["outcome"] == "rolled_back" and d["rolled_back_to"] == "wc-0.1.0-trixie-arm64"
     reason = "\n".join(d["reason"])
     assert "COMMIT FAILED" in reason and "wc_mavlink" in reason and "ROLLBACK current" in reason
@@ -273,6 +277,55 @@ def test_the_second_device_of_a_rollout_may_come_late(wire, mender, colony):
     assert look() == (False, {AI64_ID: "success", late: "in_progress"})
     mender.report(dep, late, "failure", log=ROLLBACK_LOG)
     assert look() == (True, {AI64_ID: "success", late: "rolled_back"})
+
+
+def test_a_rollout_says_whom_it_waits_for(wire, mender, colony):
+    """A device that asks the server is handed its deployment; one that does not stays `pending`. Two cars of
+    one image and one of them switched off: the rollout read "in progress" and named nobody. Now it names the
+    one it waits for, by what tells the two apart, and not the one that works."""
+    _wc(mender)
+    on, off = (_second_rig(mender, colony, name="qemux86-64") for _ in range(2))
+    for d, mac in ((on, "02:00:00:00:00:01"), (off, "02:00:00:00:00:02")):
+        mender.inv[d]["attributes"] = [a for a in mender.inv[d]["attributes"] if a["name"] not in ("name", "device_id")]
+        mender.inv[d]["attributes"] += [{"name": "mac", "value": mac, "scope": "identity"},
+                                        {"name": "hostname", "value": "qemux86-64", "scope": "inventory"}]
+    c = wire()
+    dep = _roll(c, "wc-0.1.0-trixie-arm64", [on, off]).json()["id"]
+
+    def outcome():
+        return c.get(f"/api/deployments/{dep}/outcome", headers=KEY).json()
+    assert {w["id"] for w in outcome()["waiting"]} == {on, off}          # just made: neither has asked
+    mender.report(dep, on, "downloading")
+    o = outcome()
+    assert o["outcome"] == "in_progress" and [w["id"] for w in o["waiting"]] == [off]
+    rows = {d["id"]: d for d in o["devices"]}
+    assert rows[on]["name"] == rows[off]["name"] == "qemux86-64"         # the host name says nothing
+    assert (rows[on]["mac"], rows[off]["mac"]) == ("02:00:00:00:00:01", "02:00:00:00:00:02")
+    assert rows[on]["own_name"] is None and rows[off]["own_name"] is None
+    mender.report(dep, on, "success")
+    o = outcome()                                                        # the other one never asks
+    assert o["final"] is False and [w["id"] for w in o["waiting"]] == [off]
+    mender.deps[dep]["dep"]["status"] = "aborted"                        # a person ends the wait
+    o = outcome()
+    assert o["waiting"] == [] and o["final"] is True                     # it read "in progress" for ever
+    assert o["outcome"] == "aborted"                                     # and not "success": one was never reached
+    assert {d["id"]: d["outcome"] for d in o["devices"]} == {on: "success", off: "aborted"}
+
+
+def test_a_device_row_says_when_it_last_asked(wire, mender, colony):
+    """`updated_ts` is the last CHANGED INVENTORY; the asking is Mender's check_in_time. The rows carry the
+    second as `last_asked`, and nothing where Mender has none (no time is made up from the other)."""
+    asks = _second_rig(mender, colony, name="asks")
+    mender.inv[asks]["updated_ts"] = "2026-12-24T22:52:00.000Z"
+    mender.inv[asks]["attributes"].append({"name": "check_in_time", "value": "2026-12-25T00:00:14.000Z",
+                                           "scope": "system"})
+    never = _second_rig(mender, colony, name="never")
+    mender.inv[never]["updated_ts"] = "2026-12-24T22:52:00.000Z"
+    c = wire()
+    fleet = {r["mender_id"]: r for r in c.get("/api/fleet?com=false", headers=KEY).json()}
+    assert fleet[asks]["last_asked"] == "2026-12-25T00:00:14.000Z" and fleet[never]["last_asked"] is None
+    devs = {d["id"]: d for d in c.get("/api/devices?status=accepted", headers=KEY).json()["devices"]}
+    assert devs[asks]["last_asked"] == "2026-12-25T00:00:14.000Z" and devs[never]["last_asked"] is None
 
 
 def test_the_same_rollout_again_has_a_name_of_its_own(wire, mender, monkeypatch):

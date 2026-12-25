@@ -981,6 +981,7 @@ def fleet(response: Response, com: bool = True) -> list:
             "role": role,
             "vehicle": vehicle.place(role, vehicle.settings_of(role, attrs, pextra), attrs.get("theia_board")),
             "last_seen": dev.get("updated_ts") if dev else None,
+            "last_asked": flat.get("last_asked"),         # the day it last asked the server, see _flatten
             "address": attrs.get("local_ip") or (prov or {}).get("host"),
             "vpn_ip": attrs.get("remote_ip") or (prov or {}).get("vpn_ip"),
             "base_version": attrs.get("base_version") or (

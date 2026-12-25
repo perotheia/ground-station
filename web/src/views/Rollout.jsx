@@ -1,5 +1,6 @@
 import React from 'react'
 import { api } from '../api'
+import { deviceLabel, ago } from '../device'
 
 // One rollout: Mender's side (the package on its way to each device) and what each board itself says (its update's
 // record and its state machine, read over com).
@@ -81,6 +82,19 @@ export function deviceOutcomeText(d) {
   return d.outcome
 }
 
+// A device that asks the server is handed the rollout; one that has not asked since it was made is waited
+// for. Said from two minutes on (a rollout just made waits for everybody), as a statement and not as a fault:
+// a board that asks every half hour is well at minute 14. Whether to end it is a person's to decide.
+const WAIT_SAID_AFTER_S = 120
+export function waitingText(o) {
+  const w = o?.waiting || []
+  if (o?.outcome !== 'in_progress' || w.length === 0 || o.age_s == null || o.age_s < WAIT_SAID_AFTER_S) return ''
+  const rows = o.devices || []
+  const names = w.map((x) => deviceLabel(rows.find((d) => d.id === x.id) || x)).join(', ')
+  return `waiting for ${names}: ${w.length === 1 ? 'it has' : 'they have'} not asked the server ` +
+         `since the rollout was made, ${ago(o.age_s)} ago`
+}
+
 function overallText(o) {
   if (!o) return 'loading…'
   if (o.outcome === 'rolled_back') {
@@ -89,25 +103,38 @@ function overallText(o) {
   }
   if (o.outcome === 'refused') return 'refused: nothing was changed on the board'
   if (o.outcome === 'success') return 'success: committed on every device'
-  if (o.outcome === 'in_progress') return 'in progress'
+  if (o.outcome === 'in_progress') {
+    const w = waitingText(o)
+    if (!w) return 'in progress'
+    // nothing has begun while every device is still waited for: "in progress" would say too much
+    return `${(o.devices || []).every((d) => d.status === 'pending') ? 'not begun' : 'in progress'}: ${w}`
+  }
   return o.outcome
 }
 
-function DeviceOutcomes({ outcome }) {
+function DeviceOutcomes({ outcome, onEnd, ending }) {
   const devs = outcome?.devices || []
+  const waits = !!waitingText(outcome)
   return (
     <div data-testid="rollout-outcome" data-outcome={outcome?.outcome || 'loading'}>
       <div className="text-xs uppercase tracking-wide text-muted mb-2">Devices · progress and outcome</div>
       <div className={`rounded border px-3 py-2 text-sm mb-2 ${OUTCOME_STYLE[outcome?.outcome] || 'border-edge text-muted'}`}
-           data-testid="rollout-outcome-text">
+           data-testid="rollout-outcome-text" data-waiting={String(waits)}>
         {overallText(outcome)}
+        {waits && onEnd && (
+          <button className="btn-ghost text-xs ml-3 border border-sky-500/40" disabled={ending} onClick={onEnd}
+                  data-testid="rollout-end-wait"
+                  title="ends the rollout: a device that has not asked is not given it any more">
+            {ending ? 'ending…' : 'Stop waiting: end the rollout'}
+          </button>
+        )}
       </div>
       <div className="space-y-2">
         {devs.map((d) => (
           <div key={d.id} className="rounded border border-edge/60 p-2" data-testid={`ro-device-${d.name}`}
                data-status={d.status} data-outcome={d.outcome}>
             <div className="flex items-center gap-2 text-sm">
-              <span className="font-medium">{d.name}</span>
+              <span className="font-medium">{deviceLabel(d)}</span>
               <span className="badge bg-slate-500/15 text-slate-300" data-testid="device-status">{d.status}</span>
               <span className={`ml-auto badge ${OUTCOME_STYLE[d.outcome] || ''}`} data-testid="device-outcome">
                 {deviceOutcomeText(d)}</span>
@@ -169,7 +196,7 @@ export function Rollout({ depId, onClose }) {
       {error && <div className="text-red-300 text-sm">{error}</div>}
       {msg && <div className={`text-sm ${msg.ok ? 'text-emerald-300' : 'text-red-300'}`}>{msg.text}</div>}
 
-      <DeviceOutcomes outcome={outcome} />
+      <DeviceOutcomes outcome={outcome} onEnd={inflight ? doAbort : null} ending={aborting} />
 
       {/* TRANSPORT plane */}
       <div>

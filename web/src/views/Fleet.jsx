@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { deviceLabel, rowId, canDeployRuntime } from '../device'
+import { LastAsked } from '../components/LastAsked'
 import { Overlay } from '../components/Overlay'
 import { Installed, useTheiaReleases } from '../components/Empty'
 import { api } from '../api'
@@ -21,7 +22,7 @@ const COM = {
   down: ['down', 'bg-slate-500/25 text-slate-400 border border-slate-500/40'],
   unknown: ['unknown', 'bg-transparent text-muted border border-muted/60'],
 }
-function ComBadge({ com }) {
+export function ComBadge({ com }) {
   const st = com?.state || 'unknown'
   const [t, cls] = COM[st] || COM.unknown
   return <span className={`badge text-[11px] ${cls}`} title={com?.detail || st} data-testid={`com-${st}`}>{t}</span>
@@ -130,6 +131,7 @@ function Timeline({ device, onClose }) {
           <h3 className="font-semibold">{deviceLabel(device)}</h3>
           <SourceBadge s={device.source} />
           <ComBadge com={device.com} />
+          <LastAsked d={device} />
           <button className="btn-ghost ml-auto" onClick={onClose}>Close</button>
         </div>
         <div className="text-xs text-muted mb-3 flex gap-3 flex-wrap">

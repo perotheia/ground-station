@@ -13,6 +13,29 @@ export function deviceLabel(d) {
 }
 export const rowId = (d) => menderId(d) || d.name
 
+// When a device last ASKED the server, and whether it counts as silent: the one rule for every page that
+// shows or offers a device. Mender writes the time at a UTC day's first asking and not again, so the page
+// says the day and no more: "asked today" is not "is running". Silent = it has not asked on the present
+// UTC day; in the first hour of a day a device of yesterday gets no verdict (it may simply not have asked
+// yet). Where Mender has no time, nothing is said. Takes a row of /api/fleet or of /api/devices.
+const DAY_MS = 86400000, GRACE_MS = 3600000
+export function lastAsked(d, now = Date.now()) {
+  const at = d.last_asked || (d.attributes || {}).check_in_time || null
+  const t = at ? Date.parse(at) : NaN
+  if (Number.isNaN(t)) return { text: '', silent: null, at: null }
+  const days = Math.floor(now / DAY_MS) - Math.floor(t / DAY_MS)
+  if (days <= 0) return { text: 'asked today', silent: false, at }
+  const date = new Date(t).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' })
+  return { text: `last asked ${date}`, silent: days === 1 && now % DAY_MS < GRACE_MS ? null : true, at }
+}
+
+// "14 min", "3 h", "2 days": how long ago, from seconds
+export function ago(s) {
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))} min`
+  if (s < 2 * 86400) return `${Math.round(s / 3600)} h`
+  return `${Math.round(s / 86400)} days`
+}
+
 // colony's play can go to a board that colony knows, or to an accepted one with an address.
 export const canDeployRuntime = (d) =>
   d.source === 'colony' || !!d.last_run || (d.auth_status === 'accepted' && !!d.address)

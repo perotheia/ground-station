@@ -16,7 +16,7 @@ from ..auth import require_key
 from ..clients import mender_client, plane_client, resolve_fleet, split_error
 from ..colony_client import colony_client
 from .artifacts import refuse_together
-from .devices import _flatten  # shared device flatten helper
+from .devices import _epoch, _flatten  # shared device helpers
 from .rigs import vehicle_of_rig
 from .ucm import progress_of
 from ..settings import settings
@@ -422,7 +422,10 @@ def deployment_outcome(dep_id: str) -> dict:
     """A deployment's per-device progress + outcome, for the Rollout detail (polled): each target
     device with its Mender status and outcome — success / rolled_back (to `rolled_back_to`) / failure
     (`reason`: the last meaningful lines of its update log, redacted) / in_progress. A target that has
-    not checked in yet is `pending`. `final` = nothing will change any more."""
+    not checked in yet is `pending`. `final` = nothing will change any more.
+    `waiting`: the devices the deployment still waits for because they have not asked the server since it
+    was made (a device that asks is handed the deployment and leaves `pending`), and `age_s`, how long ago
+    that was by this server's clock: a board that is switched off reads otherwise like one that downloads."""
     s = settings()
     m = mender_client(s)
     try:
@@ -431,17 +434,25 @@ def deployment_outcome(dep_id: str) -> dict:
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"mender deployment {dep_id}: {e}")
     names: dict[str, str] = {}
+    own: dict[str, dict] = {}                  # what tells two devices of one host name apart
     try:
         for d in m.devices():
             f = _flatten(d)
             names[d.get("id")] = f.get("name") or d.get("id")
+            a = f.get("attributes") or {}      # as the fleet's row has them (rigs.fleet): never the host name
+            own[d.get("id")] = {"own_name": a.get("name") or a.get("device_id"),
+                                "mac": f.get("mac") or a.get("mac")}
     except Exception:  # noqa: BLE001
         pass                                   # names are cosmetic
     seen = {r.get("id") for r in rows}
     devs = []
-    for r in list(rows) + [{"id": i, "status": "pending"} for i in _target_ids(dep) if i not in seen]:
+    # a target Mender does not list has not asked. Once the deployment was ended by hand it never will be
+    # handed it: it is `aborted`, not `pending` (it read "in progress" for ever, also after the Abort)
+    never = "aborted" if dep.get("status") == "aborted" else "pending"
+    for r in list(rows) + [{"id": i, "status": never} for i in _target_ids(dep) if i not in seen]:
         st = r.get("status") or "pending"
         devs.append({"id": r.get("id"), "name": names.get(r.get("id"), r.get("id")), "status": st,
+                     **own.get(r.get("id"), {"own_name": None, "mac": None}),
                      "outcome": _device_outcome(r), "rolled_back_to": r.get("rolled_back_to"),
                      "still_on": r.get("still_on"),
                      "reason": r.get("reason") or [], "started": r.get("started"),
@@ -460,13 +471,18 @@ def deployment_outcome(dep_id: str) -> dict:
         overall = "rolled_back"
     elif "refused" in outs:
         overall = "refused"
+    elif "aborted" in outs:                    # some kept it, some were never reached: not "success"
+        overall = "aborted"
     else:
         overall = outs[0]
     stats = dep.get("statistics") or {}
+    waiting = [] if dep_done else [{"id": d["id"], "name": d["name"]} for d in devs if d["status"] == "pending"]
+    made = _epoch(dep.get("created"))
     return {"id": dep_id, "name": dep.get("name"), "artifact_name": dep.get("artifact_name"),
             "status": dep.get("status"), "created": dep.get("created"), "finished": dep.get("finished"),
             "statistics": stats.get("status", stats) if isinstance(stats, dict) else {},
-            "outcome": overall, "final": overall != "in_progress", "devices": devs}
+            "outcome": overall, "final": overall != "in_progress", "devices": devs,
+            "waiting": waiting, "age_s": None if made is None else max(0, int(time.time() - made))}
 
 
 @router.get("/artifacts/list")

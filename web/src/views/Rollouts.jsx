@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react'
-import { deviceLabel } from '../device'
+import { deviceLabel, deviceName, lastAsked } from '../device'
+import { LastAsked } from '../components/LastAsked'
 import { Overlay } from '../components/Overlay'
 import { Empty, emptyWhy } from '../components/Empty'
 import { api } from '../api'
@@ -7,6 +8,7 @@ import { segments } from '../segments'
 import { usePoll, useDeploymentDevices } from '../App'
 import { Rollout } from './Rollout'
 import { SignedBadge, requirementText } from './Releases'
+import { ComBadge } from './Fleet'
 
 // Rollouts — phased-by-group APP upgrades/downgrades (UF "Rollout View", trimmed
 // for a lab fleet: NO percent thresholds / auto-halt). A rollout is a NAMED,
@@ -89,6 +91,7 @@ function NewRolloutDialog({ onClose, onCreated }) {
   const { data: gdevs } = usePoll(() => group ? api.devices(group, 'accepted') : Promise.resolve({ devices: [] }), [group], 30000)
   const gDevices = gdevs?.devices || []
   const groupAbis = useMemo(() => new Set(gDevices.map(_devAbi).filter(Boolean)), [gdevs])
+  const gSilent = gDevices.filter((d) => lastAsked(d).silent)
 
   // apps whose abi an accepted device in the group runs (no group → all apps).
   const apps = useMemo(() => {
@@ -195,6 +198,14 @@ function NewRolloutDialog({ onClose, onCreated }) {
           {when === 'now' ? ' immediately' : ' on your first Advance'}; you gate each
           subsequent phase. The rollout is saved by name — it survives a reload.
         </p>
+        {gSilent.length > 0 && (
+          <div className="rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs p-2 mb-3"
+               data-testid="phased-silent-warning">
+            {gSilent.length} of {gDevices.length} devices of this group {gSilent.length === 1 ? 'has' : 'have'} not
+            asked the server today ({gSilent.map((d) => `${deviceName(d)}, ${lastAsked(d).text}`).join('; ')}):
+            the phase {gSilent.length === 1 ? 'it is' : 'they are'} in waits for {gSilent.length === 1 ? 'it' : 'them'}.
+          </div>
+        )}
         {err && <div className="text-xs text-red-400 mb-2">{err}</div>}
         <button className="btn w-full" disabled={busy} onClick={create}>
           {busy ? 'creating…' : 'Create Rollout'}
@@ -237,6 +248,8 @@ function AppRolloutDialog({ onClose, onCreated }) {
   const unsigned = art && !art.signed
 
   const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+  // accepted says that its key was let in once, not that the device still asks: a ticked silent one is named
+  const silent = devices.filter((d) => picked.includes(d.mender_id) && lastAsked(d).silent)
   const create = async () => {
     if (!artifact) { setErr('pick an artifact'); return }
     if (picked.length === 0) { setErr('pick at least one target device'); return }
@@ -295,6 +308,8 @@ function AppRolloutDialog({ onClose, onCreated }) {
                 <span className="text-xs text-muted font-mono">
                   has {d.artifact || '—'} · base {d.base_version || '—'}
                 </span>
+                <LastAsked d={d} />
+                {d.com && d.com.state !== 'unknown' && <ComBadge com={d.com} />}
                 {mm && <span className="ml-auto badge bg-amber-500/15 text-amber-300"
                              data-testid={`ro-mismatch-${d.name}`}>{mm}</span>}
               </label>
@@ -305,6 +320,15 @@ function AppRolloutDialog({ onClose, onCreated }) {
           One device is a HIL iteration. The GS refuses a device whose base runtime the artifact
           does not run on; the device commits only when the app's processes stay up, else it rolls back.
         </p>
+        {silent.length > 0 && (
+          <div className="rounded border border-amber-500/40 bg-amber-500/10 text-amber-200 text-xs p-2 mb-3"
+               data-testid="ro-silent-warning">
+            {silent.map((d) => `${deviceName(d)} (${lastAsked(d).text})`).join(', ')}{' '}
+            {silent.length === 1 ? 'has' : 'have'} not asked the server today: the rollout waits
+            for {silent.length === 1 ? 'it' : 'them'} until {silent.length === 1 ? 'it asks' : 'they ask'} again
+            or you end it.
+          </div>
+        )}
         {err && <div className="text-xs text-red-400 mb-2" data-testid="ro-error">{err}</div>}
         <button className="btn w-full" disabled={busy || (unsigned && !ack)} onClick={create} data-testid="ro-create">
           {busy ? 'creating…' : unsigned ? 'Create Rollout (unsigned)' : 'Create Rollout'}

@@ -73,6 +73,10 @@ def _flatten(dev: dict) -> dict:
         "identity": identity,                # the STABLE identity (device_id, or MAC on legacy rigs)
         "mac": mac,                          # legacy identity (null on a UUID-identity rig)
         "updated_ts": dev.get("updated_ts"),
+        # when the device last ASKED the server (updated_ts is the last changed inventory, which a board
+        # that asks every minute may not touch for days). Mender writes it at a UTC day's first asking and
+        # not again (seen on 4.1.5), so it is good for the day and no closer: web/src/device.js lastAsked.
+        "last_asked": attrs.get("check_in_time"),
         # DISPLAY NAME: operator-assigned tag (set at Connect) → hostname →
         # the device_id → the MAC. Never blank for a UUID-identity rig.
         "name": attrs.get("name") or attrs.get("hostname") or device_id or mac,
