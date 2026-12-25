@@ -115,6 +115,10 @@ export function AddDeviceModal({ onClose, onStarted }) {
   const [address, setAddress] = useState('')
   const [user, setUser] = useState('debian')
   const [role, setRole] = useState('master')
+  const [several, setSeveral] = useState(false)  // one of several boards of a vehicle
+  const [number, setNumber] = useState('0')
+  const [vehicle, setVehicle] = useState('')
+  const [link, setLink] = useState('eth0')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)          // {kind: 'field'|'preflight'|'conflict'|'other', ...}
 
@@ -123,6 +127,11 @@ export function AddDeviceModal({ onClose, onStarted }) {
     const a = address.trim()
     if (!(IPV4_RE.test(a) || (HOST_RE.test(a) && !/^[\d.]+$/.test(a)))) return 'address: an IPv4 address or a host name'
     if (!USER_RE.test(user)) return 'ssh user: lower-case letters, digits, _ and - (max 32)'
+    if (several) {
+      if (!/^\d{1,2}$/.test(number) || Number(number) > 63) return 'number: 0 to 63'
+      if (!/^\d{1,4}$/.test(vehicle) || Number(vehicle) < 1) return 'vehicle: a number from 1 to 9999, the same for all its boards'
+      if (!link.trim()) return "link: the board's network interface to the other boards, e.g. eth0"
+    }
     return null
   }
 
@@ -131,7 +140,8 @@ export function AddDeviceModal({ onClose, onStarted }) {
     if (fe) { setErr({ kind: 'field', message: fe }); return }
     setBusy(true); setErr(null)
     try {
-      const r = await api.addRig(name, address.trim(), user, role)
+      const r = await api.addRig(name, address.trim(), user, several ? (Number(number) === 0 ? 'master' : 'zonal') : role,
+        several ? { machine_instance: Number(number), tipc_netid: Number(vehicle), tipc_bearer: link.trim() } : {})
       started(r.rig || name, r.run_id)
       onStarted && onStarted(r)
       onClose()
@@ -168,7 +178,22 @@ export function AddDeviceModal({ onClose, onStarted }) {
                  'IPv4 address or host name the Ground Station can ssh to now')}
           {field('SSH user', <input className="input w-full text-sm font-mono" name="user"
                                     value={user} onChange={(e) => setUser(e.target.value)} />)}
-          {field('Role', (
+          {field('', (
+            <label className="flex items-center gap-2 text-xs text-slate-300 pt-1">
+              <input type="checkbox" name="several" checked={several} onChange={(e) => setSeveral(e.target.checked)} />
+              one of several boards of a vehicle
+            </label>
+          ))}
+          {several && field('Vehicle', <input className="input w-full text-sm font-mono" name="vehicle" placeholder="4801"
+                                              value={vehicle} onChange={(e) => setVehicle(e.target.value.trim())} />,
+                            'a number from 1 to 9999: the same for all boards of this vehicle, different from every other vehicle')}
+          {several && field('Number', <input className="input w-full text-sm font-mono" name="number" value={number}
+                                             onChange={(e) => setNumber(e.target.value.trim())} />,
+                            "the board's number in it: 0 is the master, with the vehicle's shared store; the others are 1, 2, …")}
+          {several && field('Link', <input className="input w-full text-sm font-mono" name="link" value={link}
+                                           onChange={(e) => setLink(e.target.value)} />,
+                            'the network interface that leads to the other boards')}
+          {!several && field('Role', (
             <select className="input w-full text-sm" name="role" value={role} onChange={(e) => setRole(e.target.value)}>
               <option value="master">master</option>
               <option value="zonal">zonal</option>

@@ -270,7 +270,9 @@ function MenderArtifacts({ rows, error }) {
                   ? <span className="badge bg-cyan-500/15 text-cyan-300">{a.kind}</span>
                   : <span className="text-muted">{(a.types || []).join(', ') || '—'}</span>}</td>
                 <td className="cell text-xs text-muted">{(a.device_types || []).join(', ')}</td>
-                <td className="cell text-xs"><SignedBadge signed={a.signed} /></td>
+                <td className="cell text-xs"><SignedBadge signed={a.signed} />
+                  {a.together && <span className="badge bg-sky-500/15 text-sky-300 ml-1" data-testid="together"
+                    title="kept by all boards of a vehicle or by none: started from Vehicles">several boards</span>}</td>
                 <td className="cell text-xs font-mono text-violet-300">{requirementText(a) || <span className="text-muted">—</span>}</td>
                 <td className="cell text-xs text-right">{fmtSize(a.size)}</td>
                 <td className="cell text-xs text-muted">{whenShort(a.created)}</td>

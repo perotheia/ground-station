@@ -4,6 +4,7 @@ import { Deployment } from './views/Deployment'
 import { Releases } from './views/Releases'
 import { Distributions } from './views/Distributions'
 import { Rollouts } from './views/Rollouts'
+import { Vehicles } from './views/Vehicles'
 import { Fleet } from './views/Fleet'
 import { RunsProvider } from './components/RunDrawer'
 
@@ -15,6 +16,7 @@ const NAV = [
   { id: 'releases', label: 'Releases', icon: '◈' },
   { id: 'distributions', label: 'Distributions', icon: '◆' },
   { id: 'rollouts', label: 'Rollouts', icon: '⟳' },
+  { id: 'vehicles', label: 'Vehicles', icon: '⛓' },
 ]
 
 const TITLES = {
@@ -23,6 +25,7 @@ const TITLES = {
   releases: 'Releases & Distributions',
   distributions: 'Distributions Management',
   rollouts: 'Rollouts',
+  vehicles: 'Vehicles of several boards',
 }
 
 export default function App() {
@@ -95,6 +98,7 @@ export default function App() {
           {view === 'releases' && <Releases />}
           {view === 'distributions' && <Distributions />}
           {view === 'rollouts' && <Rollouts />}
+          {view === 'vehicles' && <Vehicles />}
         </main>
       </div>
     </div>

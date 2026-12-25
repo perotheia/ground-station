@@ -71,7 +71,7 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ fleet, app, version, deploy }),
     }),
-  // rollout — both planes for one deployment (Mender transport + UCM/SM ECU)
+  // rollout — one deployment: Mender's side, and what each board says over com
   rollout: (depId) => call(`/deployments/${depId}/rollout`),
   abort: (depId) => call(`/deployments/${depId}/abort`, { method: 'POST' }),
   // ── Phased rollouts (P6): a NAMED, STATEFUL entity on S3 (theia-rollouts) ──
@@ -87,8 +87,13 @@ export const api = {
     call(`/deployments/rollouts/${encodeURIComponent(name)}/abort`, { method: 'POST' }),
   deleteRollout: (name) =>
     call(`/deployments/rollouts/${encodeURIComponent(name)}`, { method: 'DELETE' }),
-  // per-device ECU lifecycle
-  ucmProgress: (deviceId) => call(`/ucm/${deviceId}/progress`),
+  // ── Vehicles: several boards, one update that all of them keep or none ──
+  vehicles: () => call('/vehicles'),
+  vehicleUpdate: (id) => call(`/vehicles/${id}/update`),
+  startVehicleUpdate: (id, name, boards) =>
+    call(`/vehicles/${id}/update`, { method: 'POST', body: JSON.stringify({ name, boards }) }),
+  vehicleSay: (id, word, name, try_nr) =>
+    call(`/vehicles/${id}/${word}`, { method: 'POST', body: JSON.stringify({ name, try_nr }) }),
 
   // ── Connect Device (the GS funnel) ────────────────────────────────────────
   pending: () => call('/devices/pending'),
@@ -100,9 +105,9 @@ export const api = {
     call(`/devices/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) }),
   // ── Provisioning (spec ui-provisioning §0): ONE identity = the device name ──
   // Add device = preflight + provision + auto-accept; 202 {run_id, rig, kind}.
-  addRig: (name, address, user, role, runtime_version) =>
-    call('/rigs', { method: 'POST',
-      body: JSON.stringify({ name, address, user, role, ...(runtime_version ? { runtime_version } : {}) }) }),
+  // `place`: {machine_instance, tipc_bearer, tipc_netid} of a board of a vehicle, or nothing
+  addRig: (name, address, user, role, place) =>
+    call('/rigs', { method: 'POST', body: JSON.stringify({ name, address, user, role, ...place }) }),
   deployRig: (name, runtime_version) =>
     call(`/rigs/${encodeURIComponent(name)}/deploy`, { method: 'POST', body: JSON.stringify({ runtime_version }) }),
   run: (id) => call(`/runs/${encodeURIComponent(id)}`),

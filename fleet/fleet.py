@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""fleet/fleet.py (ground-station) — the VUCM fleet-OTA spine (Mender Management API client).
+"""fleet/fleet.py (ground-station) — the fleet OTA spine (Mender Management API client).
 
-VUCM = the fleet/management side of AUTOSAR software management (vs UCM = the
-on-device agent, services/ucm). Its OTA transport is a **Mender server**: you
-upload a `theia-release` artifact, create a *deployment* to a device *group*, and
-the rig's mender client pulls it — the theia-release update module lands the
-release-dir + symlink, and the ArtifactInstall_Leave state-script hands off to UCM.
+The transport is a **Mender server**: you upload a `theia-release` artifact, create a *deployment* to a device *group*, and
+the rig's mender client pulls it — the theia-release update module (theia-update
+on the board) lays it, checks it and keeps it or goes back.
 
 This is the MINIMAL, REUSABLE harness. The real management server (next release)
 is a service that owns campaigns, approval, phased rollout, dependency graphs —
@@ -16,8 +14,7 @@ server will reuse, plus a CLI to drive the loop by hand today.
 Concept map (where this sits):
     rig-enroll  (tools/rig-enroll)  → identity/PKI/VPN over com gRPC   [day-0]
     fleet.py    (this)              → OTA: upload+deploy via Mender API [day-2, field]
-    campaign.sh (deploy/vucm)       → direct UCM trigger over probe     [self-hosted demo]
-    UCM agent   (services/ucm)      → on-device lifecycle either delivers a release into
+    api/gs_api/routers/vehicles.py  → an update of several boards       [UCM + one deployment per board]
 
 Mender Management API (paths verified against the OSS server v4.0.1 on dalek):
     POST /api/management/v1/deployments/artifacts             upload a .mender
@@ -208,8 +205,8 @@ class Mender:
 
     def abort_deployment(self, dep_id: str) -> bool:
         """Abort an in-flight deployment (the Mender transport-plane cancel):
-        PUT .../{id}/status {status: aborted}. Devices not yet finished stop;
-        the on-device UCM verify-window rolls back any half-applied install."""
+        PUT .../{id}/status {status: aborted}. Devices not yet finished stop
+        and take back what they had begun."""
         st, data, _ = self._req(
             "PUT", f"{self.dep}/{dep_id}/status", body={"status": "aborted"})
         if st not in (200, 204):
@@ -473,7 +470,7 @@ def cmd_release(args) -> int:
 
 
 def main() -> int:
-    p = argparse.ArgumentParser(description="VUCM fleet-OTA via the Mender Management API")
+    p = argparse.ArgumentParser(description="fleet OTA via the Mender Management API")
     p.add_argument("--server", help="Mender server URL ($MENDER_SERVER)")
     p.add_argument("--token", help="Mender PAT ($MENDER_TOKEN)")
     p.add_argument("--insecure", action="store_true",

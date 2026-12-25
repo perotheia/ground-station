@@ -22,7 +22,7 @@
 # This installs the 4.x mender-update client (Debian's 3.4.0 is too old for server
 # v4.0.1's deployments API) + seeds a baseline theia-release artifact so the client's
 # provides store has a real artifact_name (else the deployments endpoint 400s). Then
-# enrols + accepts. Full server→pull→theia-release→UCM is then live. Pass a baseline
+# enrols + accepts. Full server→pull→theia-update is then live. Pass a baseline
 # .mender as $4 (BASELINE_ARTIFACT) to seed; default skips seeding.
 set -euo pipefail
 

@@ -533,7 +533,6 @@ def test_base_endpoint_still_sync(wire, colony, monkeypatch):
 # ── the reachable address ────────────────────────────────────────────────────
 def test_reachable_address_everywhere(wire, mender, com_calls):
     from gs_api import addressing
-    from gs_api.routers import deployments
     c = wire()
     dev = mender.inv[AI64_ID]
     ipv4 = {a["name"]: a["value"] for a in dev["attributes"]}["ipv4_eth0"]
@@ -541,8 +540,6 @@ def test_reachable_address_everywhere(wire, mender, com_calls):
     want = f"{AI64_VPN}:7700"
 
     assert c.get(f"/api/ucm/{AI64_ID}/progress", headers=KEY).json()["target"] == want
-    assert c.get(f"/api/campaign/{AI64_ID}/status", headers=KEY).json()["target"] == want
-    assert deployments._com_endpoint(dev) == want
     ecu = c.get("/api/deployments/some-dep/rollout", headers=KEY).json()["ecu"]
     assert [e["target"] for e in ecu] == [want]
     assert {t for _, t in com_calls} == {want}
@@ -562,20 +559,14 @@ def test_reachable_address_everywhere(wire, mender, com_calls):
     mender.inv["bare"]["id"] = "bare"
     r = c.get("/api/ucm/bare/progress", headers=KEY)
     assert r.status_code == 400 and "no reachable address" in r.json()["detail"]
-    r = c.get("/api/campaign/bare/status", headers=KEY)
-    assert r.status_code == 400
-    assert deployments._com_endpoint(mender.inv["bare"]) is None
 
 
 def test_no_endpoint_built_from_inventory_ipv4():
     """Source guard: the com-endpoint builders never read an ipv4_* inventory attribute again."""
     root = Path(__file__).resolve().parents[1] / "gs_api"
-    for f in ("routers/ucm.py", "routers/campaign.py", "addressing.py", "routers/rigs.py"):
+    for f in ("routers/ucm.py", "routers/vehicles.py", "addressing.py", "routers/rigs.py"):
         code = "\n".join(ln for ln in (root / f).read_text().splitlines() if not ln.lstrip().startswith("#"))
         assert not re.search(r"""["']ipv4""", code), f"{f} reads an ipv4 inventory attribute"
-    src = (root / "routers/deployments.py").read_text()
-    body = src[src.index("def _com_endpoint"):src.index("# ── Distribution one-click")]
-    assert "ipv4" not in body.split('"""')[2]
 
 
 # ── validation ───────────────────────────────────────────────────────────────

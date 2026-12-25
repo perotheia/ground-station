@@ -140,6 +140,16 @@ function seed() {
     artifact('wc-0.1.0-trixie-arm64', true, past + 2000),
     artifact('base-0.1.0-trixie-arm64', true, past),
   ]
+  // a vehicle of two boards, and packages for both of them at once
+  const board = (name, mender_id, role, number, address, vpn_ip) => add({ name, mender_id, auth_status: 'accepted', role, address, vpn_ip,
+    base_version: '0.3.4-trixie-arm64', artifact: 'car-1.0.0-trixie-arm64', com: { state: number ? 'unknown' : 'mtls', detail: 'mock' },
+    vehicle: { id: 4801, number, link: 'eth0', board: `${role}-${number}`, problem: null } })
+  board('car-a', 'mock-ca000000', 'master', 0, '10.0.0.151', '100.64.0.21')
+  board('car-b', 'mock-cb000000', 'zonal', 1, '10.0.0.152', '100.64.0.22')
+  state.artifacts.unshift({ ...artifact('car-1.1.0-trixie-arm64', true, past + 6000), together: true },
+    { ...artifact('car-1.2.0-trixie-arm64', true, past + 7000), together: true })
+  state.campaign = null
+  state.tries = 0
   state.deps = []
   state.runs.push(makeRun('ai64-proto', 'provision', { created: past }))
   state.runs.push(makeRun('sk-1', 'provision', { created: past + 1000 }))
@@ -206,7 +216,32 @@ function depView(dep) {
     created: new Date(dep.created).toISOString(), finished: done ? devs[0]?.finished : null,
     statistics: stats, outcome: overall, final: done, devices: devs }
 }
-const UCM = { pending: [0, 'IDLE'], downloading: [1, 'DOWNLOADED'], installing: [4, 'INSTALLING'], success: [7, 'ACTIVE'] }
+const STEP = { downloading: 'laying', installing: 'checking' }
+
+// ── vehicles: car-1.1.0 is held by both boards until a person says go; car-1.2.0 fails on zonal-1 and all go back ──
+function campaignView() {
+  const c = state.campaign
+  if (!c) return { valid: true, name: '', try: 0, state: 'none', reason: '', opened_at: 0, ends_at: 0, boards: [] }
+  const t = Date.now() - c.created, bad = c.boards.find((b) => /^car-1\.2/.test(b.release))
+  if (c.state === 'open' && t > ROLLOUT_MS / 2) {
+    if (bad) Object.assign(c, { state: 'back', reason: 'zonal-1: car_app does not stay up' })
+    else c.held = true
+  }
+  if (c.state === 'go' && Date.now() - c.go > 3000) {
+    c.state = 'done'
+    for (const b of c.boards) state.rigs[b.device].artifact = b.release
+  }
+  const step = c.state === 'open' ? (c.held ? 'checked' : t < PENDING_MS ? '' : 'checking') : c.state === 'go' ? 'checked' : 'done'
+  const result = c.state === 'done' ? 'good' : c.state === 'back' ? 'back' : ''
+  return { valid: true, name: c.name, try: c.try, state: c.state === 'open' && c.held ? 'held' : c.state, reason: c.reason || '',
+    opened_at: c.created / 1000, ends_at: c.created / 1000 + 1200,
+    boards: c.boards.map((b) => ({ ...b, step, result, reason: c.state === 'back' ? c.reason : '' })) }
+}
+function vehicleView() {
+  const boards = Object.values(state.rigs).filter((r) => r.vehicle && r.mender_id)
+  return { id: 4801, problem: null, boards: boards.map((r) => ({ device: r.name, mender_id: r.mender_id, board: r.vehicle.board,
+    number: r.vehicle.number, artifact: r.artifact, base_version: r.base_version })) }
+}
 
 seed()
 
@@ -233,7 +268,7 @@ function fleetRow(r) {
     auth_status: r.auth_status, rig_class: opkg ? 'opkg' : 'deb', role: r.role, address: r.address,
     vpn_ip: r.vpn_ip, base_version: r.base_version,
     last_run: last ? { run_id: last.run_id, kind: last.kind, status: last.status, finished: last.finished } : null,
-    com: r.com, artifact: r.artifact,
+    com: r.com, artifact: r.artifact, vehicle: r.vehicle || null, replaced: false,
   }
 }
 
@@ -300,6 +335,8 @@ const server = http.createServer(async (req, res) => {
     if (!address) return send(res, 422, { detail: 'address: an IPv4 address or a host name', reason: 'invalid' })
     if (!USER_RE.test(user)) return send(res, 422, { detail: 'user: not a valid ssh user name', reason: 'invalid' })
     if (!['master', 'zonal'].includes(role)) return send(res, 422, { detail: 'role: master or zonal', reason: 'invalid' })
+    const there = b.tipc_netid != null && Object.values(state.rigs).find((r) => r.name !== name && r.vehicle?.id === b.tipc_netid && r.vehicle.number === b.machine_instance)
+    if (there) return send(res, 422, { detail: `vehicle ${b.tipc_netid} has a number ${b.machine_instance} already: ${there.name}`, reason: 'invalid' })
     const act = activeOf(name)
     if (act) return send(res, 409, { detail: `a run for ${name} is already in progress`, run_id: act.run_id })
     const pf = preflight(address, user)
@@ -309,7 +346,8 @@ const server = http.createServer(async (req, res) => {
     }
     if (!state.rigs[name]) {
       state.rigs[name] = { name, mender_id: null, auth_status: null, role, address, vpn_ip: null,
-        base_version: null, artifact: null, com: { state: 'unknown', detail: 'provisioning' } }
+        base_version: null, artifact: null, com: { state: 'unknown', detail: 'provisioning' },
+        vehicle: b.tipc_netid == null ? null : { id: b.tipc_netid, number: b.machine_instance, link: b.tipc_bearer, board: `${role}-${b.machine_instance}`, problem: null } }
     } else Object.assign(state.rigs[name], { role, address, _applied: false })
     const run = makeRun(name, 'provision')
     state.runs.push(run)
@@ -353,6 +391,30 @@ const server = http.createServer(async (req, res) => {
     return send(res, 201, { id: dep.id, name: dep.name, artifact_name: art.name, kind: art.kind, signed: art.signed,
       devices: dep.devices })
   }
+  // ── vehicles ──
+  if (p === '/api/vehicles' && m === 'GET') return send(res, 200, { vehicles: [vehicleView()] })
+  if (p === '/api/vehicles/4801/update' && m === 'GET') {
+    const c = campaignView()
+    return send(res, 200, { ...vehicleView(), campaign: c, error: null, mender: Object.fromEntries(c.boards.map((b) => [b.device,
+      { deployment: 'dep-mock', status: b.result === 'good' ? 'success' : b.result ? 'failure' : 'installing', outcome: 'in_progress', reason: [] }])) })
+  }
+  if (p === '/api/vehicles/4801/update' && m === 'POST') {
+    const b = await readJson(req)
+    const open = campaignView()
+    if (['open', 'held', 'go'].includes(open.state)) return send(res, 409, { detail: `'${open.name}' (try ${open.try}) is not over: it is at '${open.state}'` })
+    const rows = vehicleView().boards
+    state.campaign = { name: b.name, try: ++state.tries, state: 'open', created: Date.now(), boards: b.boards.map((x) => {
+      const r = rows.find((y) => y.mender_id === x.device)
+      return { board: r.board, device: r.device, release: x.artifact }
+    }) }
+    return send(res, 201, { vehicle: 4801, name: b.name, try: state.tries, deployments: [] })
+  }
+  if ((mm = p.match(/^\/api\/vehicles\/4801\/(go|back)$/)) && m === 'POST') {
+    const c = campaignView()
+    if (!['open', 'held'].includes(c.state)) return send(res, 409, { detail: 'too late: the go is said, boards may have kept it already' })
+    Object.assign(state.campaign, mm[1] === 'go' ? { state: 'go', go: Date.now() } : { state: 'back', reason: 'a person at the ground station' })
+    return send(res, 200, { vehicle: 4801, ok: true })
+  }
   if ((mm = p.match(/^\/api\/deployments\/([^/]+)\/(outcome|devices|rollout|abort)$/))) {
     const dep = state.deps.find((d) => d.id === decodeURIComponent(mm[1]))
     if (!dep) return send(res, 404, { detail: `mock: no deployment ${mm[1]}` })
@@ -365,9 +427,9 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, { transport: { deployment: { id: v.id, name: v.name, artifact_name: v.artifact_name, status: v.status },
       statistics: { status: v.statistics } },
       ecu: v.devices.map((d) => d.outcome === 'rolled_back'
-        ? { device: d.id, target: '100.64.0.10:7700', progress: { ok: true, state: 0, state_name: 'ROLLBACK', sm_ok: true, sm_state_name: 'RUNNING', detail: `rolled back to ${d.rolled_back_to}` } }
-        : { device: d.id, target: '100.64.0.10:7700', progress: { ok: true, state: (UCM[d.status] || [0])[0],
-            state_name: (UCM[d.status] || [0, 'IDLE'])[1], sm_ok: true, sm_state_name: d.status === 'installing' ? 'UPDATE' : 'RUNNING' } }) })
+        ? { device: d.id, target: '100.64.0.10:7700', progress: { ok: true, step: 'done', result: 'back', release: v.artifact_name, reason: `rolled back to ${d.rolled_back_to}`, sm_ok: true, sm_state_name: 'RUNNING' } }
+        : { device: d.id, target: '100.64.0.10:7700', progress: { ok: true, step: STEP[d.status] || (d.outcome === 'success' ? 'done' : ''),
+            result: d.outcome === 'success' ? 'good' : '', release: v.artifact_name, sm_ok: true, sm_state_name: d.status === 'installing' ? 'UPDATE' : 'RUNNING' } }) })
   }
   if ((mm = p.match(/^\/api\/runs\/([^/]+)$/)) && m === 'GET') {
     const run = state.runs.find((r) => r.run_id === decodeURIComponent(mm[1]))

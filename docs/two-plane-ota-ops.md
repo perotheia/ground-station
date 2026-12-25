@@ -103,17 +103,30 @@ theia release-swp <app> \
 **Rollout (CLI):**
 ```
 theia rollout create <name> --app <app> --to <ver> --group <group> [--phases N]
-theia rollout status <name> --ucm        # phases + on-device UCM/SM state
+theia rollout status <name> --ucm        # phases + what each board itself says
 theia rollout advance <name>             # gate the next phase
 theia rollout abort <name>               # halt (rolls devices back)
 ```
 
 **Rollout (GS web UI — Rollouts tab):** New Rollout → pick app + version +
-group; each phase gates manually. Select a rollout row to see the transport +
-ECU (UCM) planes.
+group; each phase gates manually. Select a rollout row to see Mender's side
+and what each board itself says.
 
 On flip: `current → releases/<app>-<ver>`, the app's `executor.json` shadows the
 baseline (its FC nodes now run), supervisor restarts to adopt it.
+
+### Several boards of one vehicle
+
+A board becomes part of a vehicle when it is added: Fleet, Add device, "one of several boards of a vehicle": the vehicle's
+number (1 to 9999, the same for all its boards), the board's number in it (0 = the master, with the shared store) and the
+network link between them. "Deploy runtime" keeps these. All boards need a runtime of 0.3.4 or later.
+
+An update that all boards keep or none: make the package with `theia release-swp <app> … --together`, then **Vehicles, Update
+all boards**. The ground station opens the update with UCM on board 0 and makes one Mender deployment per board; each board lays
+it, checks it and waits; when all run it, UCM says `go`; if one fails, or stays silent for 20 minutes, all go back. With
+`require_user_confirm` = 1 in board 0's `config/ucm.json` a person says it on that page. The same over the API:
+`POST /api/vehicles/<vehicle>/update {"name", "boards": [{"device", "artifact"}]}`, `GET` of the same path, and
+`POST /api/vehicles/<vehicle>/go` or `/back {"name", "try_nr"}`. Such a package is refused as a plain rollout.
 
 ---
 

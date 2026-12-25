@@ -21,7 +21,7 @@ consumes (a data contract, not a code dependency).
                     +---- Mender Mgmt API + device pull ----+
                                                             v
    colony (provision/orchestrate)  --runtime from S3---->  fleet rigs (theia)
-                                                            on-device: VUCM <- UCM <- EXEC
+                                                            on-device: theia-update, UCM
 ```
 
 The separation of concerns (the governing principle): **users / devices / packages
@@ -41,7 +41,7 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 | `contrib/` | `mcp_gs.py` — an MCP server over the GS API; see [contrib/README.md](contrib/README.md) | NEW |
 | `mender/server/` | Mender OSS server bring-up (`up.sh` clones + composes Mender at a pinned tag, with its own secrets and gateway certificate) | theia `deploy/mender/server/` |
 | `mender/artifact/` | `build-artifact.sh` — pack a Theia release-dir into a `.mender` artifact | theia `deploy/mender/build-artifact.sh` |
-| `fleet/` | `fleet.py` — Mender Management API client (upload / deploy / status / devices / release); `campaign.sh` — direct-UCM-over-probe (self-hosted demo) | theia `deploy/vucm/` |
+| `fleet/` | `fleet.py` — Mender Management API client (upload / deploy / status / devices / release) | NEW |
 | `enroll/` | `rig_enroll.py` + `tailscale_client.py` — day-0 device enrollment over com gRPC (identity + PKI + VPN auth-key) | theia `tools/rig-enroll/` |
 | `docs/` | [INSTALL-FLEET-HOST.md](docs/INSTALL-FLEET-HOST.md) (the setup), [two-plane-ota-ops.md](docs/two-plane-ota-ops.md) (the operator's command reference), design notes and dated records | NEW |
 
@@ -66,7 +66,7 @@ it does not contain it.
 
 ## The operator UX
 
-The operator UX is `gs-web` over `gs-api`: five views (Deployment, Fleet,
-Releases, Distributions, Rollouts; `web/src/App.jsx`). `fleet.py` remains the
+The operator UX is `gs-web` over `gs-api`: six views (Deployment, Fleet,
+Releases, Distributions, Rollouts, Vehicles; `web/src/App.jsx`). `fleet.py` remains the
 command-line client of the Mender Management API and `tools/gs.py` the scriptable
 client of the GS API. The design it was built from is kept in `docs/design/`.

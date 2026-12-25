@@ -12,11 +12,13 @@ import time
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
-from .. import addressing, com_client
 from ..auth import require_key
 from ..clients import mender_client, plane_client, resolve_fleet
 from ..colony_client import colony_client
+from .artifacts import refuse_together
 from .devices import _flatten  # shared device flatten helper
+from .rigs import vehicle_of_rig
+from .ucm import progress_of
 from ..settings import settings
 
 router = APIRouter(prefix="/api/deployments", tags=["deployments"])
@@ -90,40 +92,25 @@ def list_rollouts() -> dict:
 
 
 def _rollout_sw_compare(s, doc: dict) -> list[dict]:
-    """Per-machine SW patch-compare for a rollout: read each board's installed
-    current_version from per/etcd (via com PerView on the target's aggregator) and
-    diff it against the rollout's to_version. Returns [{machine, current, target,
-    at_target, campaign}] — which boards are already at the rollout's version and
-    which are behind. Best-effort: an unreachable com yields []."""
+    """Which of the rollout's devices already run its version, by what each reports to Mender:
+    [{machine, current, target, at_target}]."""
+    from .artifacts import parse_name
     m = mender_client(s)
     tgt = doc.get("target", {}) or {}
     group, fleet = tgt.get("group"), tgt.get("fleet")
     devices = (resolve_fleet(m, fleet) if fleet
                else (m.device_ids_in_group(group) if group else []))
-    # com on ANY target board aggregates the whole cluster's SW state — pick the
-    # first reachable endpoint.
-    by_id = {d.get("id"): d for d in m.devices()}
-    endpoint = None
-    for did in devices:
-        endpoint = _com_endpoint(by_id.get(did))
-        if endpoint:
-            break
-    if not endpoint:
-        return []
-    to_version = str(doc.get("to_version", ""))
-    try:
-        rows = com_client.sw_state(endpoint, timeout=6.0)
-    except Exception:  # noqa: BLE001 — com not reachable
-        return []
+    by_id = {d.get("id"): _flatten(d) for d in m.devices()}
+    to_version, app = str(doc.get("to_version", "")), doc.get("app")
     out = []
-    for r in rows:
-        cur = r.get("current_version", "")
-        out.append({"machine": r.get("machine", ""), "current": cur,
-                    "target": to_version,
-                    "at_target": bool(cur) and cur == to_version,
-                    "in_flight_target": r.get("target_version", ""),
-                    "campaign": r.get("campaign_id", ""),
-                    "state": r.get("state_name", "")})
+    for did in devices:
+        d = by_id.get(did)
+        if not d:
+            continue
+        has = parse_name(str(d.get("artifact") or ""))
+        cur = has["version"] if has["app"] == app else None
+        out.append({"machine": d.get("name") or did, "current": cur or "", "target": to_version,
+                    "at_target": bool(cur) and cur == to_version, "state": ""})
     return out
 
 
@@ -376,6 +363,9 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
         raise HTTPException(status_code=502, detail=f"mender artifacts: {e}")
     if not arts:
         raise HTTPException(status_code=404, detail=f"no artifact '{req.artifact_name}' on the Mender server")
+    if any(a["together"] for a in arts):
+        raise HTTPException(status_code=422, detail=f"{req.artifact_name} belongs to an update of several boards: "
+                                                    "start it from Vehicles")
     art = arts[0]
     dev_types = {t for a in arts for t in a["device_types"]}
     signed = all(a["signed"] for a in arts)
@@ -587,6 +577,7 @@ def deploy_base(req: BaseDeployRequest) -> dict:
     if req.kind in ("provision", "orchestrate"):
         extra = dict(extra or {})
         extra["role"] = req.role or "master"
+        extra.update(vehicle_of_rig(req.rig, extra["role"]))
         if req.runtime_version:
             extra["runtime_version"] = req.runtime_version
         if req.kind == "provision":
@@ -791,6 +782,7 @@ def create_deployment(req: DeployRequest) -> dict:
                 status_code=400,
                 detail=f"no devices match {'fleet' if req.fleet else 'group'} "
                        f"'{target}' (enrolled?)")
+        refuse_together(m, req.artifact_name)
         name = req.name or f"theia-{req.artifact_name}-{target}"
         dep_id = m.create_deployment(name, req.artifact_name, devices)
         return {"id": dep_id, "name": name, "devices": len(devices),
@@ -914,6 +906,7 @@ def create_rollout(req: RolloutRequest) -> dict:
         raise HTTPException(status_code=409,
                             detail=f"rollout '{req.name}' already exists")
     artifact_name = req.artifact_name or f"{req.app}-{req.to_version}"
+    refuse_together(m, artifact_name)
     direction = req.direction or _direction(req.from_version or "", req.to_version)
     try:
         devices = _rollout_targets(m, req)
@@ -1065,8 +1058,7 @@ def delete_rollout(name: str) -> dict:
 @router.post("/{dep_id}/abort", dependencies=[Depends(require_key)])
 def abort_deployment(dep_id: str) -> dict:
     """Abort an in-flight deployment (the Mender transport-plane cancel). Devices
-    not yet finished stop; the on-device UCM verify-window rolls back any
-    half-applied install. Mutating → X-GS-Key gated."""
+    not yet finished stop, and take back what they had begun. Mutating → X-GS-Key gated."""
     s = settings()
     try:
         mender_client(s).abort_deployment(dep_id)
@@ -1079,9 +1071,8 @@ def abort_deployment(dep_id: str) -> dict:
 def rollout(dep_id: str) -> dict:
     """The COMBINED rollout view — both planes for one deployment:
       transport plane: the Mender deployment status + statistics (download/install).
-      ECU plane:       per-device UCM FSM lifecycle + SM-session state (over com).
-    The operator sees the bytes arriving (Mender) AND the AUTOSAR install running
-    (UCM/SM) in one view. The ECU plane is best-effort (a rig unreachable over com
+      ECU plane:       what each board's update wrote, and the state machine (over com).
+    The ECU plane is best-effort (a rig unreachable over com
     just shows ecu.ok=false)."""
     s = settings()
     m = mender_client(s)
@@ -1091,23 +1082,7 @@ def rollout(dep_id: str) -> dict:
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"deployment {dep_id}: {e}")
 
-    # the ECU plane: poll each target device's UCM/SM via com. Resolve endpoints
-    # from inventory (ipv4); skip devices we can't reach.
-    devices = m.devices()
-    by_id = {d.get("id"): d for d in devices}
-    ecu = []
-    for dev_id in _deployment_device_ids(m, dep_id, dep):
-        target = _com_endpoint(by_id.get(dev_id))
-        rec = {"device": dev_id, "target": target}
-        if target:
-            try:
-                rec["progress"] = com_client.get_progress(target, timeout=4.0)
-            except Exception as e:  # noqa: BLE001
-                rec["error"] = com_client.short_error(e)   # one line, not the gRPC dump
-        else:
-            rec["error"] = "no reachable address (no remote_ip / local_ip tag)"
-        ecu.append(rec)
-
+    ecu = progress_of(_deployment_device_ids(m, dep_id, dep), timeout=4.0)
     return {"transport": {"deployment": dep, "statistics": stats},
             "ecu": ecu}
 
@@ -1151,17 +1126,6 @@ def _deployment_device_ids(m, dep_id: str, dep: dict) -> list[str]:
         if not compat or dtv in compat:
             out.append(d["id"])
     return out
-
-
-def _com_endpoint(dev: dict | None) -> str | None:
-    """A rig's com endpoint = its REACHABLE address (the remote_ip tag, else
-    local_ip — the same address ops use), :7700. Not the first ipv4_* inventory
-    value: that is an on-board NIC (the AI-64 reports a 192.168.64.x usb/eth
-    address first), not where the GS can reach it."""
-    try:
-        return addressing.com_endpoint(dev)
-    except addressing.NoReachableAddress:
-        return None
 
 
 # ── Distribution one-click deploy (UF concept) ───────────────────────────────
@@ -1270,7 +1234,7 @@ def deploy_distribution(req: DistDeployRequest) -> dict:
         try:
             dep = colony_client(s).create(
                 rig, "orchestrate", host=ip,
-                extra={"role": orch_role, "machine_instance": _i,
+                extra={**vehicle_of_rig(rig, orch_role), "role": orch_role, "machine_instance": _i,
                        "runtime_version": role["runtime_build"]})
             if ip:
                 try: m.set_tags(a.device_id, {"local_ip": ip, "base_version": role["runtime_build"]})

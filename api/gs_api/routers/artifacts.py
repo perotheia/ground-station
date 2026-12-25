@@ -53,17 +53,38 @@ def _major_minor(ver: str) -> str:
     return ".".join(ver.split(".")[:2])
 
 
+def meta_of(update: dict) -> dict:
+    """The meta-data of one update of an artifact. Mender 4.1 lists it twice: `metadata` {k: v} and `meta_data`
+    [{"Key": k, "Value": v}]; older ones only the second."""
+    for v in (update.get("metadata"), update.get("meta_data")):
+        if isinstance(v, dict) and v:
+            return v
+        if isinstance(v, list) and v:
+            return {x["Key"]: x.get("Value") for x in v if isinstance(x, dict) and "Key" in x}
+    return {}
+
+
 def _meta_requires_runtime(a: dict) -> str | None:
-    """`requires_runtime` from the artifact's Mender metadata, if a release ever writes it there."""
+    """`requires_runtime` from the artifact's Mender meta-data (release-swp and swp-publish.sh write it)."""
     for u in a.get("updates") or []:
-        md = u.get("meta_data") or {}
-        if isinstance(md, dict) and md.get("requires_runtime"):
-            return str(md["requires_runtime"])
+        if meta_of(u).get("requires_runtime"):
+            return str(meta_of(u)["requires_runtime"])
     for key in ("artifact_provides", "artifact_depends"):
         for k, v in (a.get(key) or {}).items():
             if k.split(".")[-1] == "requires_runtime" and v:
                 return str(v[0] if isinstance(v, list) else v)
     return None
+
+
+def is_together(a: dict) -> bool:
+    """One of several boards' packages (release-swp --together; swp-publish.sh writes it into the meta-data)."""
+    return any(meta_of(u).get("together") is True for u in a.get("updates") or [])
+
+
+def refuse_together(m, name: str) -> None:
+    """Such a package is laid only in an update that UCM has open: a plain deployment of it would only be refused."""
+    if any(a.get("name") == name and is_together(a) for a in m.list_artifacts() or []):
+        raise HTTPException(status_code=422, detail=f"{name} belongs to an update of several boards: start it from Vehicles")
 
 
 def summarize(a: dict) -> dict:
@@ -89,6 +110,7 @@ def summarize(a: dict) -> dict:
         "created": a.get("modified") or a.get("created"),
         "description": a.get("description") or "",
         "requires_runtime": meta_rt,
+        "together": is_together(a),
         # the G3 gate's input; only an app SWP is gated
         "requirement": requirement if kind in APP_KINDS else None,
     }

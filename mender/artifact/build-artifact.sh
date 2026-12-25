@@ -4,7 +4,7 @@
 #
 # Mender's rootfs-image flips A/B partitions; we use a CUSTOM update module so the
 # artifact lands as /opt/theia/releases/<ver> + a current symlink switch (the same
-# model as services/ucm). This wraps `mender-artifact write module-image -T
+# model as theia-update). This wraps `mender-artifact write module-image -T
 # theia-release` — the supported customization point.
 #
 # Usage:

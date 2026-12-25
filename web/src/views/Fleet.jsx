@@ -278,10 +278,14 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
       <td className="cell" onClick={(e) => e.stopPropagation()}>
         {d.mender_id && <input type="checkbox" checked={checked} onChange={(e) => onCheck(d.mender_id, e.target.checked)} />}
       </td>
-      <td className="cell font-mono text-xs" onClick={() => onSelect(d)}>{deviceLabel(d)}</td>
+      <td className="cell font-mono text-xs" onClick={() => onSelect(d)}>{deviceLabel(d)}
+        {d.replaced && <span className="block text-[10px] text-amber-300" data-testid="replaced">an older entry: this device was set up anew</span>}</td>
       <td className="cell" onClick={() => onSelect(d)}><SourceBadge s={d.source} /></td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.role || '—'}
-        {d.rig_class && <span className="block text-[10px] text-muted">{d.rig_class}</span>}</td>
+        {d.rig_class && <span className="block text-[10px] text-muted">{d.rig_class}</span>}
+        {d.vehicle && <span className="block text-[10px] text-sky-300" data-testid={`vehicle-of-${d.name}`}
+          title={d.vehicle.problem || 'one of several boards of this vehicle'}>vehicle {d.vehicle.id} · {d.vehicle.board}{d.vehicle.problem ? ' ⚠' : ''}</span>}
+      </td>
       <td className="cell text-xs font-mono" onClick={() => onSelect(d)}>{d.address || '—'}
         {d.vpn_ip && <span className="block text-[10px] text-muted">vpn {d.vpn_ip}</span>}</td>
       <td className="cell text-xs"><GroupCell device={d} groups={groups} onChanged={reload} /></td>
@@ -311,6 +315,7 @@ const GROUP_AXES = {
   Source: (d) => (d.source === 'colony' ? 'colony only' : 'Mender + colony'),
   Role: (d) => d.role || '(no role)',
   App: (d) => d.artifact || '(no app)',
+  Vehicle: (d) => (d.vehicle ? `vehicle ${d.vehicle.id}` : '(a board alone)'),
   Group: (d) => (d.mender_id ? d.group || '(ungrouped)' : '(not in Mender)'),
 }
 // client-side filter on the Mender auth status; colony-only rigs have none.

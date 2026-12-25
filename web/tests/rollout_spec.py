@@ -152,7 +152,7 @@ def run():
         arts = page.get_by_test_id("mender-artifacts")
         expect(arts.get_by_test_id("artifact-wc-0.1.0-trixie-arm64")).to_be_visible(timeout=10000)
         rows = arts.locator("tbody tr[data-testid^=artifact-]")
-        check("Releases lists the Mender artifacts", rows.count() == 5, rows.count())
+        check("Releases lists the Mender artifacts", rows.count() == 7, rows.count())
         unsigned = arts.get_by_test_id("artifact-wc-0.1.2-trixie-arm64")
         check("an unsigned artifact is shown as such", unsigned.get_by_test_id("unsigned").is_visible())
         signed = arts.get_by_test_id("artifact-wc-0.1.0-trixie-arm64")
@@ -169,6 +169,9 @@ def run():
               dlg.get_by_test_id("ro-dev-ai64-lab").is_visible()
               and dlg.get_by_test_id("ro-dev-ai64-bench").count() == 0
               and dlg.get_by_test_id("ro-dev-sk-1").count() == 0)
+
+        check("packages for several boards are not offered here",
+              dlg.locator("select[name=artifact] option[value='car-1.1.0-trixie-arm64']").count() == 0)
 
         # ── 3. unsigned: the UI warns first ──
         dlg.locator("select[name=artifact]").select_option("wc-0.1.2-trixie-arm64")

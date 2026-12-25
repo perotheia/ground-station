@@ -222,7 +222,7 @@ function runtimeMismatch(art, baseVersion) {
 function AppRolloutDialog({ onClose, onCreated }) {
   const { data: artData, error: artErr } = usePoll(() => api.menderArtifacts(), [], 60000)
   const { data: fleet } = usePoll(() => api.fleet(), [], 60000)
-  const arts = artData?.artifacts || []
+  const arts = (artData?.artifacts || []).filter((a) => !a.together)     // those go from Vehicles
   // Mender devices only (an opkg/colony-only rig has no Mender client), accepted ones
   const devices = (fleet || []).filter((d) => d.mender_id && d.auth_status === 'accepted')
   const [artifact, setArtifact] = useState('')

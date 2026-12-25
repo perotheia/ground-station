@@ -1,34 +1,25 @@
 import React from 'react'
 import { api } from '../api'
 
-// The two-plane rollout view — the Theia OTA superpower over a vanilla Mender UI:
-//   TRANSPORT plane (Mender): the deployment landing bits on each device.
-//   ECU plane (UCM/SM over com): the AUTOSAR install lifecycle running on the rig.
-// The operator sees the bytes arriving AND the install executing, side by side.
+// One rollout: Mender's side (the package on its way to each device) and what each board itself says (its update's
+// record and its state machine, read over com).
 
-const UCM_LADDER = ['IDLE', 'DOWNLOADED', 'VALIDATED', 'STAGED', 'INSTALLING',
-                    'RESTARTING', 'VERIFYING', 'ACTIVE']
+const STEPS = ['judging', 'laying', 'switching', 'checking', 'checked']
 
-function UcmLadder({ progress }) {
-  const cur = progress?.state ?? 0
-  const rollback = progress?.state_name === 'ROLLBACK'
+function BoardSteps({ progress }) {
+  const at = STEPS.indexOf(progress.step)
+  if (progress.step === 'done') {
+    const tone = progress.result === 'good' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-amber-500/20 text-amber-300'
+    return progress.result
+      ? <span className={`badge ${tone}`}>{progress.result}: {progress.release}</span>
+      : <span className="text-muted text-xs">runs {progress.release}, no update yet</span>
+  }
+  if (at < 0) return <span className="text-muted text-xs">no update yet</span>
   return (
     <div className="flex items-center gap-1 flex-wrap">
-      {UCM_LADDER.map((s, i) => {
-        const done = !rollback && i < cur
-        const active = !rollback && i === cur
-        return (
-          <React.Fragment key={s}>
-            {i > 0 && <span className={`h-px w-3 ${done ? 'bg-accent' : 'bg-edge'}`} />}
-            <span className={`badge ${
-              active ? 'bg-accent text-ink' :
-              done ? 'bg-accent/20 text-accent' :
-              'bg-ink text-muted'
-            }`}>{s}</span>
-          </React.Fragment>
-        )
-      })}
-      {rollback && <span className="badge bg-red-500/20 text-red-400 ml-2">ROLLBACK</span>}
+      {STEPS.map((s, i) => (
+        <span key={s} className={`badge ${i === at ? 'bg-accent text-ink' : i < at ? 'bg-accent/20 text-accent' : 'bg-ink text-muted'}`}>{s}</span>
+      ))}
     </div>
   )
 }
@@ -43,7 +34,7 @@ function SmBadge({ progress }) {
   return <span className={`badge ${color}`}>SM: {s}</span>
 }
 
-// ONE serial poll loop, every 5 s: the per-device outcome (Mender) each tick, the ECU plane (a com
+// ONE serial poll loop, every 5 s: the per-device outcome (Mender) each tick, the boards themselves (a com
 // gRPC call per device, can take seconds) every second tick, awaited one after the other, so two
 // requests are never in flight. It stops once the outcome is final. Resets on a new deployment.
 const POLL_MS = 5000
@@ -62,7 +53,7 @@ function useRolloutPoll(depId) {
         setOutcome(o); setError(null); final = !!o?.final
       } catch (e) { if (live) setError(e.message) }
       if (live && (n % 2 === 0 || final)) {
-        try { const r = await api.rollout(depId); if (live) setEcu(r) } catch { /* ECU plane is best-effort */ }
+        try { const r = await api.rollout(depId); if (live) setEcu(r) } catch { /* best effort */ }
       }
       n += 1
       if (live && !final) timer = setTimeout(tick, POLL_MS)
@@ -134,7 +125,7 @@ function DeviceOutcomes({ outcome }) {
 
 export function Rollout({ depId, onClose }) {
   const { outcome, ecu: data, error } = useRolloutPoll(depId)
-  const loading = !data && !error           // first ECU answer not in yet: not "empty"
+  const loading = !data && !error           // first answer not in yet: not "empty"
   const [aborting, setAborting] = React.useState(false)
   const [msg, setMsg] = React.useState(null)
 
@@ -148,7 +139,7 @@ export function Rollout({ depId, onClose }) {
     setAborting(true); setMsg(null)
     try {
       await api.abort(depId)
-      setMsg({ ok: true, text: 'deployment aborted — devices roll back' })
+      setMsg({ ok: true, text: 'stopped: what had begun goes back' })
     } catch (e) {
       setMsg({ ok: false, text: e.message })
     } finally {
@@ -192,10 +183,10 @@ export function Rollout({ depId, onClose }) {
         </div>
       </div>
 
-      {/* ECU plane */}
+      {/* the boards */}
       <div>
         <div className="text-xs uppercase tracking-wide text-muted mb-2">
-          ECU plane · ara::ucm + ara::sm (over com)
+          The boards themselves (over com)
         </div>
         <div className="space-y-3">
           {loading && <div className="text-muted text-sm">loading… (reads each device over com)</div>}
@@ -207,16 +198,12 @@ export function Rollout({ depId, onClose }) {
                 <SmBadge progress={d.progress} />
               </div>
               {d.error ? (
-                <span className="text-amber-400 text-xs">com unreachable: {d.error}</span>
-              ) : d.progress?.ok || d.progress?.state_name ? (
-                <div className="space-y-1">
-                  <UcmLadder progress={d.progress} />
-                  {d.progress?.detail && (
-                    <div className="text-xs text-muted">{d.progress.detail}</div>
-                  )}
-                </div>
+                <span className="text-amber-400 text-xs">not answered: {d.error}</span>
               ) : (
-                <span className="text-muted text-xs">UCM idle / no install in flight</span>
+                <div className="space-y-1">
+                  <BoardSteps progress={d.progress || {}} />
+                  {d.progress?.reason && <div className="text-xs text-muted">{d.progress.reason}</div>}
+                </div>
               )}
             </div>
           ))}

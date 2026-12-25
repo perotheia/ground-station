@@ -22,7 +22,7 @@ KEY = {"X-GS-Key": "test-key"}
 GS_PUBKEY = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQDtestkey colony@gs"
 
 _TAG_KEYS = {"name", "remote_ip", "local_ip", "base_version", "base_authority", "role", "rig_class",
-             "machine", "machine_instance", "pinned", "description"}
+             "machine", "machine_instance", "tipc_bearer", "tipc_netid", "pinned", "description"}
 _IDENTITY_KEYS = {"device_id", "mac", "status", "created_ts", "updated_ts"}
 
 PROVISION_LOG = """\
@@ -238,6 +238,8 @@ class FakeMender:
         return {"success": 0}
 
     def _req(self, method, path, **kw):
+        if path.startswith(f"{self.dep}?"):
+            return 200, json.dumps([d["dep"] for d in self.deps.values()]).encode(), {}
         if path.startswith(f"{self.dep}/") and "/devices" in path:
             return 200, json.dumps([{"id": i} for i in self.inv]).encode(), {}
         return 404, b"{}", {}
@@ -355,8 +357,7 @@ def com_calls(monkeypatch):
                 return {"state": "mtls" if target.startswith("100.") else "down", "detail": target}
             return {"ok": True, "valid": True, "state": 0}
         return f
-    for fn in ("com_state", "get_progress", "campaign_status", "request_update", "check_for_campaign",
-               "campaign_decide", "list_machines", "sw_state"):
+    for fn in ("com_state", "board_progress", "list_machines"):
         monkeypatch.setattr(com_client, fn, rec(fn))
     return calls
 
@@ -365,8 +366,8 @@ def com_calls(monkeypatch):
 def wire(monkeypatch, mender, colony, com_calls):
     """Route every gs-api module to the fakes; shorten the follower timings; return an app factory."""
     from gs_api import clients, colony_client
-    from gs_api.routers import artifacts, campaign, deployments, devices, rigs, ucm
-    for mod in (clients, deployments, devices, ucm, campaign, artifacts):
+    from gs_api.routers import artifacts, deployments, devices, rigs, ucm, vehicles
+    for mod in (clients, deployments, devices, ucm, vehicles, artifacts):
         if hasattr(mod, "mender_client"):
             monkeypatch.setattr(mod, "mender_client", lambda s, _m=mender: _m)
     for mod in (colony_client, deployments, devices):
@@ -403,7 +404,8 @@ def make_artifact(name, signed=True, kind="theia-swp", device_types=("theia-rig"
                       "date": "2026-11-20T09:00:00Z"},
                      {"name": "version.txt", "checksum": "1" * 64, "size": 24, "date": "2026-11-20T09:00:00Z"}]}
     if meta:
-        upd["meta_data"] = dict(meta)
+        upd["meta_data"] = [{"Key": k, "Value": v} for k, v in meta.items()]      # as Mender 4.1.5 answers
+        upd["metadata"] = dict(meta)
     return {"id": str(uuid.uuid4()), "description": "", "name": name,
             "device_types_compatible": list(device_types), "info": {"format": "mender", "version": 3},
             "signed": signed, "updates": [upd],

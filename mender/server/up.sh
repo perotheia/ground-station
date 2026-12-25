@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# mender/server/up.sh — stand up a LOCAL Mender server (the VUCM OTA
+# mender/server/up.sh — stand up a LOCAL Mender server (the OTA
 # transport) from the open-source mendersoftware/mender-server repo, on a fleet
 # host (we use dalek). The harness (fleet/fleet.py) then drives it over the
 # Management API: upload a theia-release artifact, deploy to a device group; the
-# rig's mender client pulls it → the theia-release module + state-script → UCM.
+# rig's mender client pulls it → the theia-release / theia-swp module → theia-update.
 #
 # The OSS Mender server isn't a single image — it's a multi-service compose
 # (deployments/deviceauth/inventory/useradm/gui/workflows + mongo/nats/traefik).

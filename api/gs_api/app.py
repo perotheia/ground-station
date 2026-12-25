@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from . import __version__
-from .routers import artifacts, campaign, deployments, devices, planes, rigs, ucm
+from .routers import artifacts, deployments, devices, planes, rigs, ucm, vehicles
 from .settings import settings
 
 
@@ -72,7 +72,7 @@ def create_app() -> FastAPI:
     app.include_router(deployments.router)
     app.include_router(planes.router)
     app.include_router(ucm.router)
-    app.include_router(campaign.router)
+    app.include_router(vehicles.router)
     app.include_router(rigs.router)          # Add device / Deploy runtime / runs / ONE fleet list
     app.include_router(artifacts.router)     # the Mender artifacts a rollout can deploy
     from .routers import pki

@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .. import addressing, clients, com_client, runlog, vpn
+from .. import addressing, clients, com_client, runlog, vehicle, vpn
 from .. import colony_client as colony_mod
 from ..auth import require_key
 from ..settings import settings
@@ -475,6 +475,13 @@ def _after_provision(col, rec: dict, f: dict) -> None:
         tags["local_ip"] = rec["host"]
     if vip:
         tags["remote_ip"] = vip
+    laid = vehicle.settings_of(tags["role"], None, extra)
+    try:
+        had = m.get_tags(dev_id)
+    except Exception:  # noqa: BLE001
+        had = {}
+    # "" for a board alone that was in a vehicle before: the old tag must not stay
+    tags.update({k: str(laid.get(k, "")) for k in vehicle.KEYS if laid or had.get(k)})
     f["tags"] = _write_tags(m, dev_id, tags)
     from .deployments import _mirror_base_state
     f["mirrored"] = _mirror_base_state(settings(), rig, rec, dev_id)
@@ -599,6 +606,10 @@ class AddRig(BaseModel):
     user: str = "debian"
     role: str = "master"
     runtime_version: str | None = None
+    # one of several boards of a vehicle: all three, or none (vehicle.py)
+    machine_instance: int | None = None
+    tipc_bearer: str | None = None
+    tipc_netid: int | None = None
 
 
 class DeployRig(BaseModel):
@@ -683,6 +694,16 @@ def add_rig(req: AddRig):
     if req.role not in ROLES:
         return _refuse(422, "role: master or zonal", reason="invalid")
     name = req.name
+    place = (req.machine_instance, req.tipc_bearer, req.tipc_netid)
+    why = vehicle.check(req.role, *place)
+    if why:
+        return _refuse(422, why, reason="invalid")
+    if req.tipc_netid is not None:
+        for v in vehicle.vehicles(fleet(Response(), com=False)):
+            other = next((b for b in v["boards"] if v["id"] == req.tipc_netid and b["name"] != name
+                          and b["vehicle"]["number"] == req.machine_instance), None)
+            if other:
+                return _refuse(422, f"vehicle {req.tipc_netid} has a number {req.machine_instance} already: {other['name']}", reason="invalid")
     with _lock:
         if name in _starting:
             return _conflict(name, None)
@@ -699,6 +720,8 @@ def add_rig(req: AddRig):
         if bad:
             return _refuse(422, bad.pop("detail"), **bad)
         extra = {"role": req.role, "mender_device_id": name, "ansible_user": req.user}
+        if req.tipc_netid is not None:
+            extra.update(zip(vehicle.KEYS, place))
         ver = req.runtime_version or default_runtime_version(col, name)
         if ver:
             ver, why = resolve_runtime(ver)
@@ -785,6 +808,17 @@ def _mender_device(rig: str) -> dict | None:
     return None
 
 
+def vehicle_of_rig(name: str, role: str) -> dict:
+    """The place in its vehicle that a rig was given ({} for a board alone), for a run that does not name it."""
+    try:
+        runs = [d for d in _colony().deployments() if d.get("rig") == name]
+    except Exception:  # noqa: BLE001
+        runs = []
+    dev = _mender_device(name)
+    tags = {a.get("name"): a.get("value") for a in (dev or {}).get("attributes", []) or [] if a.get("scope", "tags") == "tags"}
+    return vehicle.settings_of(role, tags, ((_last(runs, "provision", ok=True) or {}).get("extra")))
+
+
 def _last(runs: list, kind: str | None = None, ok: bool = False) -> dict | None:
     for d in sorted(runs, key=lambda d: d.get("created") or 0, reverse=True):
         if kind and d.get("kind") != kind:
@@ -850,7 +884,7 @@ def deploy_rig(name: str, req: DeployRig):
         bad_key = _bad_plane_key(key)
         if bad_key:
             return bad_key
-        extra = {"role": role, "runtime_version": key}
+        extra = {"role": role, "runtime_version": key, **vehicle.settings_of(role, tags if dev else None, pextra)}
         if pextra.get("ansible_user"):
             if check_user(pextra["ansible_user"]):
                 return _refuse(422, f"{name}: the ssh user of its last provision is not a valid login name: "
@@ -936,6 +970,7 @@ def fleet(response: Response, com: bool = True) -> list:
         seen.update(k for k in (ident, attrs.get("name"), rig) if k)
         prov = _last(runs, "provision", ok=True)
         pextra = (prov or {}).get("extra") or {}
+        role = attrs.get("role") or pextra.get("role")
         rows.append({
             "name": name, "own_name": attrs.get("name") or ident,   # null: only a host name, which others share
             "source": "mender+colony", "mender_id": a.get("id"),
@@ -943,7 +978,9 @@ def fleet(response: Response, com: bool = True) -> list:
             # what tells two devices of one host name apart (images of one build share it)
             "mac": (idd.get("mac") if isinstance(idd, dict) else None) or attrs.get("mac"),
             "rig_class": attrs.get("rig_class") or (prov or {}).get("rig_class") or "debian",
-            "role": attrs.get("role") or pextra.get("role"),
+            "role": role,
+            "vehicle": vehicle.place(role, vehicle.settings_of(role, attrs, pextra), attrs.get("theia_board")),
+            "last_seen": dev.get("updated_ts") if dev else None,
             "address": attrs.get("local_ip") or (prov or {}).get("host"),
             "vpn_ip": attrs.get("remote_ip") or (prov or {}).get("vpn_ip"),
             "base_version": attrs.get("base_version") or (
@@ -966,10 +1003,15 @@ def fleet(response: Response, com: bool = True) -> list:
         addr = (prov or {}).get("host")
         rows.append({
             "name": rig, "source": "colony", "mender_id": None, "auth_status": None, "mac": None,
-            "rig_class": cls, "role": pextra.get("role"), "address": addr, "vpn_ip": vip,
+            "rig_class": cls, "role": pextra.get("role"), "vehicle": None, "last_seen": None, "address": addr, "vpn_ip": vip,
             "base_version": ((okrun or {}).get("extra") or {}).get("runtime_version"),
             "last_run": _last_run(runs), "_target": vip or addr, "artifact": None,
         })
+    # a board set up anew under its old name leaves the old entry behind: the one seen last is the living one
+    for r in rows:
+        r["replaced"] = bool(r.get("own_name")) and any(
+            o is not r and o.get("own_name") == r["own_name"] and str(o.get("last_seen") or "") > str(r.get("last_seen") or "")
+            for o in rows)
     targets = [r.pop("_target") for r in rows]
     if com and rows:
         with ThreadPoolExecutor(max_workers=min(8, len(rows))) as ex:

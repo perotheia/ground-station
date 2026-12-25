@@ -1,12 +1,8 @@
-"""com_client — GS's gRPC client to a rig's com UcmView (the ara::com OTA edge).
+"""com_client — GS's gRPC client to a rig's com at <rig>:7700: UcmView (updates of several boards, what a board's update
+wrote) and SupervisorView.ListMachines.
 
-GS is the OTA CLIENT: after a Mender deployment lands the bits, GS drives the
-on-device UCM agent's lifecycle and watches its FSM. This reaches com's UcmView at
-<rig>:7700 (the same endpoint rtdb uses), calling RequestUpdate + GetProgress.
-
-The bridge stubs are compiled from gs_api/proto/ucm_view.proto AT IMPORT (via
-grpcio-tools) so the repo carries no generated code and the proto stays the single
-source. TLS mirrors com's opt-in (THEIA_COM_TLS_CA) — default insecure for dev.
+The stubs are compiled from gs_api/proto/*.proto AT IMPORT (via grpcio-tools): no generated code in the repo. TLS
+mirrors com's opt-in.
 """
 from __future__ import annotations
 
@@ -18,11 +14,9 @@ from pathlib import Path
 
 _PROTO = Path(__file__).resolve().parent / "proto" / "ucm_view.proto"
 _SV_PROTO = Path(__file__).resolve().parent / "proto" / "supervisor_view.proto"
-_PV_PROTO = Path(__file__).resolve().parent / "proto" / "per_view.proto"
 _pb = None
 _pbg = None
 _svpb = None
-_pvpb, _pvpbg = None, None
 _svpbg = None
 
 
@@ -89,60 +83,6 @@ def list_machines(target: str, timeout: float = 6.0) -> list[dict]:
                  "machine_name": (m.info.machine_name if m.HasField("info") else "") or ""}
                 for m in rep.machines]
 
-
-
-def _ensure_pv_stubs():
-    """Compile per_view.proto → the PerView.GetSnapshot stub (the SW-state read)."""
-    global _pvpb, _pvpbg
-    if _pvpb is not None:
-        return
-    from grpc_tools import protoc  # noqa: PLC0415
-    outdir = Path(tempfile.gettempdir()) / "gs_pv_stubs"
-    outdir.mkdir(exist_ok=True)
-    rc = protoc.main([
-        "protoc",
-        f"-I{_PV_PROTO.parent}",
-        f"--python_out={outdir}",
-        f"--grpc_python_out={outdir}",
-        str(_PV_PROTO),
-    ])
-    if rc != 0:
-        raise RuntimeError("protoc failed compiling per_view.proto")
-    if str(outdir) not in sys.path:
-        sys.path.insert(0, str(outdir))
-    _pvpb = importlib.import_module("per_view_pb2")
-    _pvpbg = importlib.import_module("per_view_pb2_grpc")
-
-
-def sw_state(target: str, timeout: float = 6.0) -> list[dict]:
-    """Per-machine SW state from per/etcd via com PerView.GetSnapshot on
-    <target>:7700 — the /theia/config/<machine>/SW rows UCM writes on deploy. Each
-    {machine, current_version, target_version, campaign_id, state, state_name}.
-    Lets a Rollout compare a board's installed patch level against its to_version.
-    Raises on an unreachable aggregator."""
-    _ensure_pv_stubs()
-    out: list[dict] = []
-    with _channel(target) as ch:
-        stub = _pvpbg.PerViewStub(ch)
-        rep = stub.GetSnapshot(_pvpb.GetSnapshotCall(config_type=""), timeout=timeout)
-        for row in rep.rows:
-            if not row.config_type.endswith("/SW"):
-                continue
-            sw = _pvpb.UcmSwState()
-            try:
-                sw.ParseFromString(row.config)
-            except Exception:  # noqa: BLE001
-                continue
-            out.append({
-                "machine": sw.machine or row.config_type[:-3],
-                "current_version": sw.current_version,
-                "target_version": sw.target_version,
-                "campaign_id": sw.campaign_id,
-                "state": sw.state,
-                "state_name": (UCM_STATE[sw.state]
-                               if sw.state < len(UCM_STATE) else str(sw.state)),
-            })
-    return out
 
 
 def _channel(target: str):
@@ -223,100 +163,63 @@ def short_error(e: Exception) -> str:
     return (lines[0] if lines else type(e).__name__)[:200]
 
 
-# UcmState ordinal → name (mirrors system_services_ucm.UcmState).
-UCM_STATE = ["IDLE", "DOWNLOADED", "VALIDATED", "STAGED", "INSTALLING",
-             "RESTARTING", "VERIFYING", "ACTIVE", "ROLLBACK"]
-# SmState ordinal → name (mirrors system_services_sm.SmState).
+# system_services_sm.SmState
 SM_STATE = ["OFF", "STARTING", "RUNNING", "DEGRADED", "UPDATE", "SHUTDOWN"]
-# CampaignState ordinal → name (mirrors system_services_vucm.CampaignState; the
-# WIRE order: CONFIRMING appended =7, AWAITING_COMMIT =8 — last, not mid-list).
-CAMPAIGN_STATE = ["IDLE", "PLANNING", "AUTHORIZING", "INSTALLING", "VALIDATING",
-                  "DONE", "ROLLBACK", "CONFIRMING", "AWAITING_COMMIT"]
+# system_services_ucm.CampaignState
+CAMPAIGN_STATE = ["none", "open", "held", "go", "done", "back", "broken"]
 
 
-def request_update(target: str, name: str, version: str, *, kind: int = 0,
-                   scope: int = 1, artifact_path: str = "", signature: str = "",
-                   timeout: float = 10.0) -> dict:
-    """Drive a UCM update on the rig at <target> (host:7700). scope default PARTIAL
-    (an app FC); FULL for the whole platform. Returns {status, accepted}."""
+def ucm_error(e: Exception) -> str:
+    text = short_error(e)
+    code = getattr(e, "code", None)
+    if callable(code) and getattr(code(), "name", "") == "UNIMPLEMENTED":
+        return "the board's runtime is older than 0.3.4 and does not know this call: deploy a newer one"
+    return text
+
+
+def _ucm(target: str, call, timeout: float):
     _ensure_stubs()
     with _channel(target) as ch:
-        stub = _pbg.UcmViewStub(ch)
-        req = _pb.UcmRequestUpdateCall(
-            name=name, version=version, kind=kind, scope=scope,
-            artifact_path=artifact_path, signature=signature)
-        rep = stub.RequestUpdate(req, timeout=timeout)
-        return {"status": rep.status, "accepted": rep.status == 0,
-                "status_text": {0: "accepted", 1: "reject", 2: "not-ready"}.get(rep.status, "?")}
+        return call(_pbg.UcmViewStub(ch), timeout)
 
 
-def check_for_campaign(target: str, campaign_id: str, version: str, *,
-                       scope: int = 0, timeout: float = 10.0) -> dict:
-    """L4-B: start a VEHICLE campaign on the coordinator board at <target> (host:7700).
-    V-UCM fans the package to every board's UCM + holds CMP_CONFIRMING until ALL are
-    PROVISIONAL, then fans the aggregate Confirm. Returns {accepted, state}."""
+def _board(b) -> dict:
+    return {k: getattr(b, k) for k in ("board", "device", "release", "step", "result", "reason", "campaign", "at")}
+
+
+def _answer(r) -> dict:
+    return {"accepted": r.accepted, "reason": r.reason, "try": r.try_nr}
+
+
+def campaign_start(target: str, name: str, parts: list[dict], timeout: float = 12.0) -> dict:
     _ensure_stubs()
-    with _channel(target) as ch:
-        stub = _pbg.VucmViewStub(ch)
-        req = _pb.VucmCampaignCall(campaign_id=campaign_id, version=version, scope=scope)
-        rep = stub.CheckForCampaign(req, timeout=timeout)
-        return {"accepted": rep.accepted == 1, "state": rep.state,
-                "state_name": CAMPAIGN_STATE[rep.state] if rep.state < len(CAMPAIGN_STATE)
-                              else str(rep.state)}
+    q = _pb.UcmStartCall(name=name, parts=[_pb.UcmPart(board=p["board"], release=p["release"], device=p["device"]) for p in parts])
+    return _answer(_ucm(target, lambda s, t: s.Start(q, timeout=t), timeout))
 
 
-def campaign_status(target: str, timeout: float = 8.0) -> dict:
-    """L4-B: the current vehicle CampaignProgress (the aggregate-barrier state) from
-    the coordinator board at <target>."""
+def campaign_go(target: str, name: str, nr: int, timeout: float = 12.0) -> dict:
     _ensure_stubs()
-    with _channel(target) as ch:
-        stub = _pbg.VucmViewStub(ch)
-        s = stub.GetCampaignStatus(_pb.VucmStatusCall(), timeout=timeout)
-        return {
-            "valid": s.valid,
-            "state": s.state,
-            "state_name": CAMPAIGN_STATE[s.state] if s.state < len(CAMPAIGN_STATE)
-                          else str(s.state),
-            "campaign_id": s.campaign_id,
-            "version": s.version,
-            "detail": s.detail,
-            "ts_ns": s.ts_ns,
-        }
+    return _answer(_ucm(target, lambda s, t: s.Go(_pb.UcmWordCall(name=name, try_nr=nr), timeout=t), timeout))
 
 
-def campaign_decide(target: str, campaign_id: str, rollback: bool,
-                    timeout: float = 10.0) -> dict:
-    """L4-C operator commit/rollback (step 7): once the campaign is AWAITING_COMMIT,
-    commit (rollback=False → V-UCM fans Confirm) or roll back (rollback=True → fans
-    Cancel). Returns {accepted, state}."""
+def campaign_back(target: str, name: str, nr: int, reason: str, timeout: float = 12.0) -> dict:
     _ensure_stubs()
-    with _channel(target) as ch:
-        stub = _pbg.VucmViewStub(ch)
-        rep = stub.Decide(_pb.VucmDecisionCall(campaign_id=campaign_id, rollback=rollback),
-                          timeout=timeout)
-        return {"accepted": rep.accepted == 1, "state": rep.state,
-                "state_name": CAMPAIGN_STATE[rep.state] if rep.state < len(CAMPAIGN_STATE)
-                              else str(rep.state)}
+    return _answer(_ucm(target, lambda s, t: s.Back(_pb.UcmWordCall(name=name, try_nr=nr, reason=reason), timeout=t), timeout))
 
 
-def get_progress(target: str, timeout: float = 8.0) -> dict:
-    """The latest UcmProgress (the ECU-lifecycle plane) from the rig at <target>."""
+def campaign(target: str, timeout: float = 10.0) -> dict:
     _ensure_stubs()
-    with _channel(target) as ch:
-        stub = _pbg.UcmViewStub(ch)
-        p = stub.GetProgress(_pb.UcmProgressCall(), timeout=timeout)
-        return {
-            "ok": p.ok,
-            "state": p.state,
-            "state_name": UCM_STATE[p.state] if p.state < len(UCM_STATE) else str(p.state),
-            "version": p.version,
-            "kind": p.kind,
-            "scope": p.scope,
-            "detail": p.detail,
-            "ts_ns": p.ts_ns,
-            # the SM-session plane
-            "sm_ok": p.sm_ok,
-            "sm_state": p.sm_state,
-            "sm_state_name": SM_STATE[p.sm_state] if p.sm_state < len(SM_STATE) else str(p.sm_state),
-            "sm_ts_ns": p.sm_ts_ns,
-        }
+    c = _ucm(target, lambda s, t: s.GetCampaign(_pb.UcmCampaignCall(), timeout=t), timeout)
+    return {"valid": c.valid, "name": c.name, "try": c.try_nr, "reason": c.reason, "opened_at": c.opened_at, "ends_at": c.ends_at,
+            "state": CAMPAIGN_STATE[c.state] if c.state < len(CAMPAIGN_STATE) else str(c.state),
+            "boards": [_board(b) for b in c.boards]}
+
+
+def board_progress(target: str, board: str = "", timeout: float = 8.0) -> dict:
+    """What `board`'s update wrote last ("" = the board that is asked), and the vehicle's state machine."""
+    _ensure_stubs()
+    r = _ucm(target, lambda s, t: s.GetBoard(_pb.UcmBoardCall(board=board), timeout=t), timeout)
+    b = _board(r.board)
+    return {**b, "ok": True, "state_name": b["result"] or (b["step"] if b["step"] not in ("", "done") else "idle"),
+            "sm_ok": r.sm_ok, "sm_ts_ns": r.sm_ts_ns,
+            "sm_state_name": SM_STATE[r.sm_state] if r.sm_state < len(SM_STATE) else str(r.sm_state)}
