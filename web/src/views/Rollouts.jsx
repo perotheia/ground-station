@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react'
-import { deviceLabel, deviceName, lastAsked, reachedNobody } from '../device'
+import { deviceLabel, deviceName, lastAsked, reachedNobody, olderThanHas } from '../device'
 import { LastAsked } from '../components/LastAsked'
 import { Overlay } from '../components/Overlay'
 import { Empty, emptyWhy } from '../components/Empty'
@@ -300,6 +300,7 @@ function AppRolloutDialog({ onClose, onCreated }) {
           {fleet && devices.length === 0 && <div className="p-2 text-xs text-muted">no accepted Mender device</div>}
           {devices.map((d) => {
             const mm = art ? runtimeMismatch(art, d.base_version) : null
+            const older = olderThanHas(artifact, d.artifact) === true
             return (
               <label key={d.mender_id} className="flex items-center gap-2 px-2 py-1.5 text-sm cursor-pointer"
                      data-testid={`ro-dev-${d.name}`}>
@@ -310,7 +311,9 @@ function AppRolloutDialog({ onClose, onCreated }) {
                 </span>
                 <LastAsked d={d} />
                 {d.com && d.com.state !== 'unknown' && <ComBadge com={d.com} />}
-                {mm && <span className="ml-auto badge bg-amber-500/15 text-amber-300"
+                {older && <span className={`${mm ? '' : 'ml-auto '}badge bg-amber-500/15 text-amber-300`}
+                                data-testid={`ro-older-${d.name}`}>older than what the board has</span>}
+                {mm && <span className={`${older ? '' : 'ml-auto '}badge bg-amber-500/15 text-amber-300`}
                              data-testid={`ro-mismatch-${d.name}`}>{mm}</span>}
               </label>
             )

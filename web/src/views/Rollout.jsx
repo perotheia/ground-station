@@ -1,6 +1,6 @@
 import React from 'react'
 import { api } from '../api'
-import { deviceLabel, ago } from '../device'
+import { deviceLabel, labelOf, ago } from '../device'
 
 // One rollout: Mender's side (the package on its way to each device) and what each board itself says (its update's
 // record and its state machine, read over com).
@@ -223,7 +223,7 @@ export function Rollout({ depId, onClose }) {
           {ecu.map((d) => (
             <div key={d.device} className="rounded border border-edge/60 p-3">
               <div className="flex items-center justify-between mb-2">
-                <span className="font-mono text-accent text-sm">{d.device.slice(0, 12)}</span>
+                <span className="font-mono text-accent text-sm">{labelOf(d.device, outcome?.devices)}</span>
                 <SmBadge progress={d.progress} />
               </div>
               {d.error ? (

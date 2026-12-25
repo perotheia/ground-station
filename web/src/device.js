@@ -47,4 +47,26 @@ export function ago(s) {
 export const canDeployRuntime = (d) =>
   d.source === 'colony' || !!d.last_run || (d.auth_status === 'accepted' && !!d.address)
 
+// A board among rows that carry the common label (a rollout's devices), by its Mender id: the same name as
+// everywhere else. A board that is in no row is its id's first eight signs, as the label has them.
+export function labelOf(id, rows) {
+  const row = (rows || []).find((d) => menderId(d) === id)
+  return row ? deviceLabel(row) : String(id || '').slice(0, 8)
+}
+
+// Is the artifact picked OLDER than what the board has? Said only where it can be known: both names are
+// `<package>-<version>[-<abi>]` of ONE package and both versions are numbers. Anything else is null, and
+// nothing is said: a board with another package, a name without a version, no artifact recorded.
+// It refuses nothing: whether a way down must be asked for is not decided here.
+const NAMED = /^(.+?)-(\d+(?:\.\d+)*)(?:-.*)?$/
+export function olderThanHas(picked, has) {
+  const a = NAMED.exec(picked || ''), b = NAMED.exec(has || '')
+  if (!a || !b || a[1] !== b[1]) return null
+  const x = a[2].split('.').map(Number), y = b[2].split('.').map(Number)
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0)
+  }
+  return false
+}
+
 function menderId(d) { return d.mender_id || d.id || '' }
