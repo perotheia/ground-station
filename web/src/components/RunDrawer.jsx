@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { Overlay } from './Overlay'
 import { api } from '../api'
 import { when } from '../time'
 
@@ -171,7 +172,7 @@ export function RunDrawer({ runId, onClose, onRunState }) {
   const skipped = run?.skipped_by_design || []
 
   return (
-    <div className="fixed inset-0 bg-black/40 flex justify-end z-50" onClick={onClose}>
+    <Overlay onClose={onClose} side>
       <div className="card w-[36rem] h-full p-4 overflow-auto rounded-none flex flex-col gap-3"
            data-testid="run-drawer" data-status={status || 'loading'} onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2">
@@ -274,7 +275,7 @@ export function RunDrawer({ runId, onClose, onRunState }) {
           </div>
         )}
       </div>
-    </div>
+    </Overlay>
   )
 }
 

@@ -339,6 +339,22 @@ const server = http.createServer(async (req, res) => {
     if (url.searchParams.get('cut') === '1') state.campaign.cut = true
     return send(res, 200, {})
   }
+  // the store refuses (?down=1); a release of Theia in Mender, on ai64-lab (?release=1); N devices that wait
+  // (?waiting=N); the device lists of deployments fail (?lists=1)
+  if (p === '/__mock/set') {
+    const q = url.searchParams
+    if (q.has('down')) state.storeDown = q.get('down') === '1'
+    if (q.has('lists')) state.listsFail = q.get('lists') === '1'
+    if (q.get('release') === '1') {
+      state.artifacts.push({ ...artifact('theia-0.3.4-bookworm-arm64', true, Date.now()), kind: 'theia-release', types: ['theia-release'] })
+      state.rigs['ai64-lab'].artifact = 'theia-0.3.4-bookworm-arm64'
+      state.deps.push({ id: 'dep-theia', name: 'theia', artifact_name: 'theia-0.3.4-bookworm-arm64', created: Date.now() - 600e3,
+        devices: [{ id: 'mock-5531c375', name: 'ai64-lab' }] })
+    }
+    for (let i = 0; i < Number(q.get('waiting') || 0); i++)
+      state.rigs[`waits-${i}`] = { name: `waits-${i}`, mender_id: `wait000${i}`, auth_status: 'pending', com: null, _applied: true }
+    return send(res, 200, {})
+  }
   if (!p.startsWith('/api/')) return serveStatic(req, res, p)
   let mm
   // ── the provisioning contract ──
@@ -439,6 +455,7 @@ const server = http.createServer(async (req, res) => {
     if (mm[2] === 'abort' && m === 'POST') { if (!v.final) dep.aborted = Date.now(); return send(res, 200, { id: dep.id, aborted: true }) }
     if (m !== 'GET') return send(res, 405, { detail: 'mock: method' })
     if (mm[2] === 'outcome') return send(res, 200, v)
+    if (mm[2] === 'devices' && state.listsFail) return send(res, 502, { detail: 'mock: Mender does not answer' })
     if (mm[2] === 'devices') return send(res, 200, { devices: v.devices.map((d) => ({ id: d.id, status: d.status,
       rolled_back_to: d.rolled_back_to, reason: d.reason })) })
     return send(res, 200, { transport: { deployment: { id: v.id, name: v.name, artifact_name: v.artifact_name, status: v.status },
@@ -457,6 +474,12 @@ const server = http.createServer(async (req, res) => {
     return send(res, 200, (rig ? runsOf(rig) : [...state.runs].sort((a, b) => b.created - a.created)).map(view))
   }
   if (p === '/api/devices/our-pubkey' && m === 'GET') return send(res, 200, { pubkey: PUBKEY })
+  if ((mm = p.match(/^\/api\/devices\/([^/]+)\/reject$/)) && m === 'POST') {
+    const r = Object.values(state.rigs).find((x) => x.mender_id === mm[1])
+    if (r?.auth_status !== 'pending') return send(res, 409, { detail: `the device is ${r?.auth_status}, not pending` })
+    r.auth_status = 'rejected'
+    return send(res, 200, { device_id: mm[1], rejected: true })
+  }
   // ── just enough of the rest for the views to render ──
   if (m === 'GET') {
     if (p === '/api/config') return send(res, 200, { mender_server: 'mock', mender_flavor: 'oss', token_set: true, auth_required: true })
@@ -475,15 +498,17 @@ const server = http.createServer(async (req, res) => {
       return { id: v.id, name: v.name, artifact_name: v.artifact_name, status: v.status, created: v.created,
                finished: v.finished, statistics: { status: v.statistics }, authority: 'app' }
     }) })
-    if (p === '/api/deployments/rollouts') return send(res, 200, { rollouts: [] })
+    const bad = (bucket) => (state.storeDown ? { error: `the store ${bucket} cannot be read: AccessDenied` } : {})
+    if (state.storeDown && p === '/api/planes/runtime') return send(res, 200, { plane: 'runtime', releases: [], ...bad('theia-runtime') })
+    if (p === '/api/deployments/rollouts') return send(res, 200, { rollouts: [], ...bad('theia-rollouts') })
     if (p === '/api/deployments/artifacts/list') return send(res, 200, { artifacts: [] })
     if (p === '/api/planes/runtime') return send(res, 200, { plane: 'runtime', releases: [
       { plane: 'runtime', version: '0.3.0', distro: 'trixie-arm64', key: '0.3.0-trixie-arm64' },
       { plane: 'runtime', version: '0.3.0', distro: 'kirkstone-armv7', key: '0.3.0-kirkstone-armv7' },
       { plane: 'runtime', version: '0.2.1', distro: 'trixie-arm64', key: '0.2.1-trixie-arm64', too_old: true },
     ] })
-    if (p === '/api/planes/apps') return send(res, 200, { tree: {} })
-    if (p === '/api/planes/distributions') return send(res, 200, { distributions: [] })
+    if (p === '/api/planes/apps') return send(res, 200, { tree: {}, ...bad('theia-swp') })
+    if (p === '/api/planes/distributions') return send(res, 200, { distributions: [], ...bad('theia-distributions') })
   }
   return send(res, 404, { detail: `mock: no ${m} ${p}` })
 })

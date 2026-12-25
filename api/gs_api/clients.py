@@ -122,6 +122,14 @@ class PlaneClient:
         except Exception:  # noqa: BLE001 — absent is fine (idempotent clear)
             pass
 
+    def make_buckets(self) -> list[str]:
+        """Create the planes' buckets that are not there; the names of the new ones."""
+        have = {b["Name"] for b in self._s3.list_buckets().get("Buckets", [])}
+        new = [b for b in (self._runtime, self._swp, self._roles, self._dists, self._rollouts) if b not in have]
+        for b in new:
+            self._s3.create_bucket(Bucket=b)
+        return new
+
     def _indexes(self, bucket: str) -> list[dict]:
         out: list[dict] = []
         try:
@@ -323,6 +331,13 @@ class PlaneClient:
         for k in keys:
             self._s3.delete_object(Bucket=self._runtime, Key=k)
         return len(keys)
+
+
+def split_error(rows: list[dict]) -> tuple[list[dict], dict]:
+    """A catalog without its error rows, and {"error": sentence} when its store could not be read (else {})."""
+    bad = next((r for r in rows if "_error" in r), None)
+    return ([r for r in rows if "_error" not in r],
+            {"error": f"the store {bad.get('_bucket')} cannot be read: {bad['_error']}"} if bad else {})
 
 
 def plane_client(s: Settings) -> PlaneClient:

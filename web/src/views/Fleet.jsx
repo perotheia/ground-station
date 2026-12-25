@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { deviceLabel, rowId, canDeployRuntime } from '../device'
+import { Overlay } from '../components/Overlay'
+import { Installed, useTheiaReleases } from '../components/Empty'
 import { api } from '../api'
 import { when } from '../time'
 import { usePoll, useSerialPoll } from '../App'
@@ -122,7 +124,7 @@ function Timeline({ device, onClose }) {
   }, [device.name, tick])
   const events = tl?.events || []
   return (
-    <div className="fixed inset-0 bg-black/40 flex justify-end z-50" onClick={onClose}>
+    <Overlay onClose={onClose} side>
       <div className="card w-[34rem] h-full p-4 overflow-auto rounded-none" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 mb-1">
           <h3 className="font-semibold">{deviceLabel(device)}</h3>
@@ -179,7 +181,7 @@ function Timeline({ device, onClose }) {
           </>
         )}
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -214,14 +216,16 @@ function DeployRuntimeDialog({ device, onClose }) {
   const [versions, setVersions] = useState(null)
   const [loadErr, setLoadErr] = useState(null)
   const [ver, setVer] = useState('')
+  const [storeErr, setStoreErr] = useState(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   useEffect(() => {
     api.runtimePlane().then((d) => {
+      setStoreErr(d?.error || null)
       // runtime_version is ABI-agnostic (colony resolves the build per rig), so
       // one entry per version, listing the distros it is built for.
       const by = new Map()
-      for (const r of (d?.releases || []).filter((x) => !x._error && x.version)) {
+      for (const r of (d?.releases || []).filter((x) => x.version)) {
         if (!by.has(r.version)) by.set(r.version, { distros: [], tooOld: !!r.too_old })
         if (r.distro) by.get(r.version).distros.push(r.distro)
       }
@@ -242,7 +246,7 @@ function DeployRuntimeDialog({ device, onClose }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[28rem] p-5" data-testid="deploy-runtime" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-medium flex-1" style={{ color: '#4A90E2' }}>Deploy runtime on {deviceLabel(device)}</h3>
@@ -253,7 +257,8 @@ function DeployRuntimeDialog({ device, onClose }) {
         </div>
         {loadErr && <div className="text-xs text-red-400 mb-2">runtime plane: {loadErr}</div>}
         {!versions && !loadErr && <div className="text-xs text-muted mb-2">loading runtime versions…</div>}
-        {versions && versions.length === 0 && <div className="text-xs text-muted mb-2">no runtime in the runtime plane — publish one first (Releases).</div>}
+        {storeErr && <div className="text-xs text-red-400 mb-2" data-testid="store-error">{storeErr}</div>}
+        {versions && versions.length === 0 && !storeErr && <div className="text-xs text-muted mb-2">no runtime in the runtime plane — publish one first (Releases).</div>}
         {versions && versions.length > 0 && (
           <select className="input w-full text-sm mb-3" name="runtime_version" value={ver} onChange={(e) => setVer(e.target.value)}>
             {versions.map((v) => (
@@ -265,12 +270,12 @@ function DeployRuntimeDialog({ device, onClose }) {
         {err && err.status !== 409 && <div className="text-xs text-red-400">{err.message}</div>}
         <button className="btn w-full mt-3" disabled={busy || !ver} onClick={deploy}>{busy ? '…' : 'Deploy →'}</button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
 const COLS = 12
-function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, onDeploy }) {
+function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, onDeploy, releases }) {
   const { openRun } = useRuns()
   const lr = d.last_run
   return (
@@ -291,7 +296,7 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
         {d.vpn_ip && <span className="block text-[10px] text-muted">vpn {d.vpn_ip}</span>}</td>
       <td className="cell text-xs"><GroupCell device={d} groups={groups} onChanged={reload} /></td>
       <td className="cell text-xs font-mono" onClick={() => onSelect(d)}>{d.base_version || <span className="text-muted">—</span>}</td>
-      <td className="cell text-xs" onClick={() => onSelect(d)}>{d.artifact || <span className="text-muted">—</span>}</td>
+      <td className="cell text-xs" onClick={() => onSelect(d)}><Installed name={d.artifact} releases={releases} /></td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.auth_status || <span className="text-muted">—</span>}</td>
       <td className="cell" onClick={() => onSelect(d)}>{d.vehicle?.number > 0 && d.com?.state === 'down'
         ? <span className="text-xs text-muted" data-testid={`com-of-${d.name}`} title="com runs on the vehicle's first board and answers for this one">on the first board</span>
@@ -322,7 +327,9 @@ const GROUP_AXES = {
   Group: (d) => (d.mender_id ? d.group || '(ungrouped)' : '(not in Mender)'),
 }
 // client-side filter on the Mender auth status; colony-only rigs have none.
+// 'in use' leaves out what only asks to be let in, except a board that colony is just setting up.
 const AUTH_FILTERS = {
+  'in use': (d) => !['pending', 'rejected'].includes(d.auth_status) || (d.auth_status === 'pending' && !!d.last_run),
   all: () => true,
   accepted: (d) => d.auth_status === 'accepted',
   pending: (d) => d.auth_status === 'pending',
@@ -345,7 +352,7 @@ function GroupDialog({ ids, groups, onClose, onDone }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[26rem] p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3"><h3 className="font-semibold">Add {ids.length} device(s) to group</h3>
           <button className="btn-ghost ml-auto" onClick={onClose}>✕</button></div>
@@ -355,7 +362,7 @@ function GroupDialog({ ids, groups, onClose, onDone }) {
         {err && <div className="text-xs text-red-400 mb-2">{err}</div>}
         <button className="btn w-full" disabled={busy} onClick={apply}>{busy ? '…' : 'Add to group'}</button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -371,23 +378,39 @@ export function Fleet() {
   const [deployFor, setDeployFor] = useState(null)
   const [selected, setSelected] = useState(null)
   const [groupBy, setGroupBy] = useState('none')
-  const [authFilter, setAuthFilter] = useState('all')
+  const [authFilter, setAuthFilter] = useState('in use')
   const [checked, setChecked] = useState({})                // mender_id -> bool
 
   // a run ended (drawer saw success/failure): refresh the list now.
   useEffect(() => { if (tick) refresh() }, [tick, refresh])
 
   const byMender = Object.fromEntries((mdata?.devices || []).map((d) => [d.id, d]))
-  const devices = (data || []).map((r) => {
+  const releases = useTheiaReleases()
+  const all = (data || []).map((r) => {
     const m = r.mender_id ? byMender[r.mender_id] : null
     return m ? { ...r, group: m.group, fleet: m.fleet, health: m.health, sm_state: m.sm_state,
                  ucm_version: m.ucm_version, artifact: r.artifact || m.artifact } : r
-  }).filter(AUTH_FILTERS[authFilter] || AUTH_FILTERS.all)
+  })
+  const devices = all.filter(AUTH_FILTERS[authFilter] || AUTH_FILTERS.all)
+  const waiting = all.filter(AUTH_FILTERS.pending)
   const groups = gdata?.groups || []
   const reload = () => { refresh(); mrefresh(); grefresh() }
   const checkedIds = Object.keys(checked).filter((k) => checked[k])
   const onCheck = (id, v) => setChecked((c) => ({ ...c, [id]: v }))
-  const clearChecks = () => setChecked({})
+  const clearChecks = () => { setChecked({}); setAway(null) }
+  // put away what nobody will accept: only the checked ones that still wait
+  const [away, setAway] = useState(null)                   // null | 'ask' | 'busy' | {error}
+  const awayIds = waiting.map((d) => d.mender_id).filter((id) => checked[id])
+  const putAway = async () => {
+    setAway('busy')
+    const bad = []
+    for (const id of awayIds) { try { await api.rejectDevice(id) } catch (e) { bad.push(e.message) } }
+    clearChecks()
+    if (bad.length) setAway({ error: `${bad.length} of ${awayIds.length} not put away: ${bad[0]}` })
+    reload()
+  }
+  const checkable = devices.map((d) => d.mender_id).filter(Boolean)
+  const allChecked = checkable.length > 0 && checkable.every((id) => checked[id])
   // the active run of a rig: what the drawer saw, else the fleet's last_run.
   const activeRunOf = (d) => active[d.name] || (isActive(d.last_run?.status) ? d.last_run.run_id : null)
 
@@ -403,7 +426,7 @@ export function Fleet() {
   const renderRows = (list) => list.map((d) => (
     <DeviceRow key={rowId(d)} d={d} groups={groups} onSelect={setSelected} reload={reload}
                checked={!!checked[d.mender_id]} onCheck={onCheck}
-               activeRun={activeRunOf(d)} onDeploy={setDeployFor} />
+               activeRun={activeRunOf(d)} releases={releases} onDeploy={setDeployFor} />
   ))
   const selDev = selected && (devices.find((d) => rowId(d) === rowId(selected)) || selected)
 
@@ -417,12 +440,23 @@ export function Fleet() {
                 value={authFilter} onChange={(e) => { setAuthFilter(e.target.value); clearChecks() }}>
           {Object.keys(AUTH_FILTERS).map((s) => <option key={s} value={s}>{s}</option>)}
         </select>
+        {waiting.length > 0 && authFilter !== 'pending' && (
+          <button className="ml-2 text-xs text-amber-300 hover:underline font-normal" data-testid="show-pending"
+                  onClick={() => { setAuthFilter('pending'); clearChecks() }}>{waiting.length} pending</button>)}
         <span className="ml-3 text-xs text-muted">Group by:</span>
         <select className="bg-ink border border-edge rounded text-xs ml-1 px-1 outline-none cursor-pointer text-slate-200"
                 value={groupBy} onChange={(e) => setGroupBy(e.target.value)}>
           {Object.keys(GROUP_AXES).map((a) => <option key={a} value={a}>{a}</option>)}
         </select>
         <span className="ml-auto flex gap-1 items-center">
+          {awayIds.length > 0 && (away === 'ask'
+            ? <span className="text-xs font-normal flex gap-2 mr-2" data-testid="put-away-ask">
+                Put away {awayIds.length} waiting device{awayIds.length > 1 ? 's' : ''}? Mender refuses them from now on.
+                <button className="text-danger hover:underline" onClick={putAway}>Put away</button>
+                <button className="text-ok hover:underline" onClick={() => setAway(null)}>No</button></span>
+            : <button className="btn-ghost text-xs" disabled={away === 'busy'} data-testid="put-away"
+                      title="reject the checked devices that wait for acceptance: they are then under Show: rejected"
+                      onClick={() => setAway('ask')}>{away === 'busy' ? '…' : `Put away (${awayIds.length})`}</button>)}
           <button className="btn" disabled={checkedIds.length === 0}
                   title={checkedIds.length === 0 ? 'select Mender device(s) to group' : ''}
                   onClick={() => setShowGroup(true)}>
@@ -436,11 +470,14 @@ export function Fleet() {
           ⚠ The fleet can't be read (devices are NOT deleted; connectivity/auth error). {error}
         </div>
       )}
+      {away?.error && <div className="text-xs text-red-400 px-3 py-1">{away.error}</div>}
       <div className="flex-1 overflow-auto">
         <table className="w-full">
           <thead className="sticky top-0 bg-sidebar/60">
             <tr>
-              <th className="th w-6"></th>
+              <th className="th w-6"><input type="checkbox" title="all that are shown" data-testid="check-all"
+                checked={allChecked} disabled={!checkable.length}
+                onChange={(e) => setChecked(e.target.checked ? Object.fromEntries(checkable.map((id) => [id, true])) : {})} /></th>
               <th className="th">Device</th><th className="th">Source</th><th className="th">Role</th>
               <th className="th">Address</th><th className="th">Group</th>
               <th className="th">Base runtime</th><th className="th">App</th>

@@ -111,8 +111,10 @@ export default function App() {
 // re-read when its status or statistics change. Returns { [dep id]: devices[] }.
 const _depDevices = new Map()        // dep id -> { devices, final }
 const _depInflight = new Set()
+export const _depFailed = new Set()  // the last try to read its list failed
 export function useDeploymentDevices(deps, enabled = true) {
   const [, bump] = useState(0)
+  const [round, again] = useState(0)
   const key = enabled
     ? deps.map((d) => `${d.id}:${d.status}:${JSON.stringify(d.statistics?.status || '')}`).join(',')
     : ''
@@ -122,19 +124,20 @@ export function useDeploymentDevices(deps, enabled = true) {
     for (const d of deps) {
       const hit = _depDevices.get(d.id)
       if ((hit && hit.final) || _depInflight.has(d.id)) continue
-      _depInflight.add(d.id)
+      _depInflight.add(d.id); _depFailed.delete(d.id)
       api.deploymentDevices(d.id)
         .then((r) => {
           _depDevices.set(d.id, { devices: r?.devices || [],
                                   final: ['finished', 'aborted'].includes(d.status) })
           if (live) bump((n) => n + 1)
         })
-        .catch(() => {})
+        // not read: ask again; a finished deployment changes no more, so nothing else would
+        .catch(() => { _depFailed.add(d.id); if (live) bump((n) => n + 1); setTimeout(() => { if (live) again((n) => n + 1) }, 5000) })
         .finally(() => _depInflight.delete(d.id))
     }
     return () => { live = false }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+  }, [key, round])
   const out = {}
   if (enabled) for (const d of deps) { const h = _depDevices.get(d.id); if (h) out[d.id] = h.devices }
   return out

@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from 'react'
 import { deviceLabel } from '../device'
+import { Overlay } from '../components/Overlay'
+import { Empty, emptyWhy } from '../components/Empty'
 import { api } from '../api'
 import { segments } from '../segments'
 import { usePoll, useDeploymentDevices } from '../App'
@@ -68,11 +70,11 @@ function _direction(frm, to) {
 // The rollout is app-plane only; from_version is inferred from the group's
 // installed build; direction (upgrade|downgrade) is derived from from→to.
 function NewRolloutDialog({ onClose, onCreated }) {
-  const { data: appData } = usePoll(() => api.appsPlane(), [], 60000)
+  const appPoll = usePoll(() => api.appsPlane(), [], 60000), { data: appData } = appPoll
   const { data: gdata } = usePoll(() => api.groups(), [], 60000)
   const groups = gdata?.groups || []
   // the flat published-SWP catalog: {app, version, abi, artifact, ...}
-  const swp = useMemo(() => (appData?.swp || []).filter((r) => !r._error && r.app), [appData])
+  const swp = useMemo(() => (appData?.swp || []).filter((r) => r.app), [appData])
 
   const [name, setName] = useState('')
   const [app, setApp] = useState('')
@@ -125,13 +127,14 @@ function NewRolloutDialog({ onClose, onCreated }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[32rem] p-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-semibold">Phased rollout</h3>
           <button className="btn-ghost ml-auto" onClick={onClose}>Close</button>
         </div>
 
+        {emptyWhy(appPoll) && <div className="mb-2"><Empty of={appPoll} /></div>}
         <label className="block text-xs text-muted mb-1">Name (rollout identity)</label>
         <input className="input w-full mb-3" placeholder="e.g. counter-canary" value={name}
                onChange={(e) => setName(e.target.value)} />
@@ -197,7 +200,7 @@ function NewRolloutDialog({ onClose, onCreated }) {
           {busy ? 'creating…' : 'Create Rollout'}
         </button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -243,7 +246,7 @@ function AppRolloutDialog({ onClose, onCreated }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[36rem] p-4" onClick={(e) => e.stopPropagation()} data-testid="app-rollout">
         <div className="flex items-center mb-3">
           <h3 className="font-semibold">New Rollout</h3>
@@ -307,7 +310,7 @@ function AppRolloutDialog({ onClose, onCreated }) {
           {busy ? 'creating…' : unsigned ? 'Create Rollout (unsigned)' : 'Create Rollout'}
         </button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -402,7 +405,7 @@ function PhasePlan({ rollout, onClose }) {
 export function Rollouts() {
   const { data, loading, refresh } = usePoll(() => api.deployments(), [], 6000)
   // the persisted named rollouts (S3) — the durable entities, restored on reload.
-  const { data: rdata, refresh: refreshRollouts } = usePoll(() => api.listRollouts(), [], 8000)
+  const named = usePoll(() => api.listRollouts(), [], 8000), { data: rdata, refresh: refreshRollouts } = named
   const [sel, setSel] = useState(null)
   const [showNew, setShowNew] = useState(false)
   const [showPhased, setShowPhased] = useState(false)
@@ -410,7 +413,7 @@ export function Rollouts() {
   const [busyAbort, setBusyAbort] = useState(null)
   const deps = (data?.deployments || []).filter((d) => d.authority !== 'base')  // app rollouts
   const depDevices = useDeploymentDevices(deps)
-  const rollouts = (rdata?.rollouts || []).filter((r) => !r._error)
+  const rollouts = rdata?.rollouts || []
 
   const abort = async (id) => {
     setBusyAbort(id)
@@ -431,6 +434,7 @@ export function Rollouts() {
       <div className="flex-1 overflow-auto p-3">
         {active && <PhasePlan rollout={active} onClose={() => { setActive(null); refreshRollouts() }} />}
 
+        {emptyWhy(named) && <div className="mb-2 text-xs">Named rollouts: <Empty of={named} /></div>}
         {/* Named, persisted rollouts (durable across reload) */}
         {rollouts.length > 0 && (
           <div className="mb-4">

@@ -16,11 +16,31 @@ from .routers import artifacts, deployments, devices, planes, rigs, ucm, vehicle
 from .settings import settings
 
 
+def _make_buckets(tries: int = 60, wait: float = 5.0) -> None:
+    """A new store has no buckets: make them, as soon as it answers. What stays wrong is said by each catalog."""
+    import logging
+    import time
+
+    from . import clients
+    log = logging.getLogger("uvicorn.error")
+    for _ in range(tries):
+        try:
+            new = clients.plane_client(settings()).make_buckets()
+            if new:
+                log.info("made the buckets %s", ", ".join(new))
+            return
+        except Exception as e:  # noqa: BLE001
+            last = e
+            time.sleep(wait)
+    log.warning("the store's buckets could not be made: %s", last)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # resume the followers of the provisioning runs this GS started (Mender auto-accept after a restart)
     import threading
     threading.Thread(target=rigs.resume_followers, daemon=True, name="resume-followers").start()
+    threading.Thread(target=_make_buckets, daemon=True, name="make-buckets").start()
     yield
 
 

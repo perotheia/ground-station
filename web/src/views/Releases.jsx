@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react'
 import { api } from '../api'
 import { whenShort, zone } from '../time'
 import { usePoll } from '../App'
+import { Empty } from '../components/Empty'
 
 // Releases — the deployable-BUILD catalog across the two planes: base (runtime +
 // services) and app (Applications / SWP). Surfaces the base↔app DEPENDENCY (no
@@ -27,8 +28,8 @@ function Lock({ on }) {
 }
 
 export function Releases() {
-  const { data: rtData, refresh: rtRefresh } = usePoll(() => api.runtimePlane(), [], 8000)
-  const { data: appData, refresh } = usePoll(() => api.appsPlane(), [], 8000)
+  const rtPoll = usePoll(() => api.runtimePlane(), [], 8000), { data: rtData, refresh: rtRefresh } = rtPoll
+  const appPoll = usePoll(() => api.appsPlane(), [], 8000), { data: appData, refresh } = appPoll
   // the Mender artifacts (what a rollout deploys) — the operator never opens the Mender UI
   const { data: artData, error: artErr } = usePoll(() => api.menderArtifacts(), [], 15000)
   const [confirm, setConfirm] = useState(null)
@@ -65,11 +66,14 @@ export function Releases() {
     return out
   }, [appData])
 
-  const runtimes = (rtData?.releases || []).filter((r) => !r._error)
+  const runtimes = (rtData?.releases || [])
     .map((r) => ({ key: r.key || r.version, version: r.version, distro: r.distro,
       locked: !!r.locked, pinned: !!r.pinned,
       // which apps depend on THIS runtime (the dependency graph, reversed)
       dependents: apps.filter((a) => a.requires === (r.key || r.version)) }))
+
+  // releases of Theia itself that Mender holds: they reach a board by a rollout, not from the runtime store
+  const inMender = (artData?.artifacts || []).filter((a) => a.kind === 'theia-release')
 
   // Runtime ACT (same model as the app table): pin (📍/📌), delete (🗑) guarded
   // by unpin-first AND lock (a deployed runtime is immutable).
@@ -96,7 +100,7 @@ export function Releases() {
       <div className="pane">
         <div className="pane-head"><span className="badge bg-violet-500/15 text-violet-300 mr-2">base</span>Runtime + Services</div>
         <div className="flex-1 overflow-auto p-3 space-y-2">
-          {runtimes.length === 0 && <div className="text-muted text-sm">no runtime releases</div>}
+          <Empty of={rtPoll} none="no runtime releases in the runtime store" some={runtimes.length > 0} />
           {runtimes.map((r) => (
             <div key={r.key}
                  onClick={() => setSel(isSelBase(r) ? null : { kind: 'base', id: baseId(r) })}
@@ -131,6 +135,12 @@ export function Releases() {
               </div>
             </div>
           ))}
+          {inMender.length > 0 && (
+            <div className="text-xs text-muted pt-1" data-testid="runtime-in-mender">
+              On the Mender server, for a rollout: {inMender.map((a) => (
+                <span key={a.name} className="badge bg-violet-500/15 text-violet-300 mr-1 font-mono">{a.name}</span>))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -143,7 +153,8 @@ export function Releases() {
               <tr><th className="th">App</th><th className="th">Version</th><th className="th">Fleet</th><th className="th">Requires base</th><th className="th text-right">ACT</th></tr>
             </thead>
             <tbody className="divide-y divide-edge/40">
-              {apps.length === 0 && <tr><td className="cell text-muted" colSpan={5}>no apps published — run <code className="text-accent">theia release-app</code></td></tr>}
+              <Empty of={appPoll} colSpan={5} some={apps.length > 0}
+                     none={<>no apps published — run <code className="text-accent">theia release-app</code></>} />
               {apps.map((a) => (
                 <tr key={`${a.fleet}/${a.app}/${a.version}`}
                     onClick={() => setSel(isSelApp(a) ? null : { kind: 'app', id: appId(a) })}

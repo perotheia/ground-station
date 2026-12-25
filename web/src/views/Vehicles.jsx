@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { Overlay } from '../components/Overlay'
 import { api } from '../api'
 import { useSerialPoll } from '../App'
 
@@ -180,7 +181,7 @@ function UpdateDialog({ v, said, first, onClose, onStarted }) {
     setPick(all ? Object.fromEntries(v.boards.map((b) => [b.mender_id, a])) : { ...pick, [id]: a })
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[36rem] p-4" data-testid="vehicle-update" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-semibold">Update vehicle {v.id}</h3>
@@ -213,7 +214,7 @@ function UpdateDialog({ v, said, first, onClose, onStarted }) {
                 onClick={start}>{busy ? 'opening…' : `Update ${change.length} board${change.length === 1 ? '' : 's'}`}</button>
         {why && <div className="text-[11px] text-muted mt-1" data-testid="update-why">{why}</div>}
       </div>
-    </div>
+    </Overlay>
   )
 }
 

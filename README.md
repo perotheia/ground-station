@@ -37,7 +37,7 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 | `docker-compose.yml` | the ground station's four services: `gs-s3` (SeaweedFS: the runtime / swp / roles / distributions / rollouts planes), `gs-api`, `colony-api`, `gs-web`; it joins the Mender server's network | NEW |
 | `api/` | `gs-api` — the FastAPI backend of the operator surface (devices, deployments, planes, rollouts, the fleet PKI signer, fleet VPN keys); see [api/README.md](api/README.md) | NEW |
 | `web/` | `gs-web` — the operator UI (a React SPA served by nginx, which proxies `/api` to `gs-api`) | NEW |
-| `tools/` | `s3-init.sh` (create the S3 planes), `operator-cert.sh` (an operator's client certificate), `swp-publish.sh` (sign + upload an application SWP), `gs.py` (scriptable client of the GS API), `mender_check.py` (ask Mender directly whether a GS action landed) | NEW |
+| `tools/` | `s3-init.sh` (make missing buckets; gs-api does it at its start), `operator-cert.sh` (an operator's client certificate), `swp-publish.sh` (sign + upload an application SWP), `gs.py` (scriptable client of the GS API), `mender_check.py` (ask Mender directly whether a GS action landed) | NEW |
 | `contrib/` | `mcp_gs.py` — an MCP server over the GS API; see [contrib/README.md](contrib/README.md) | NEW |
 | `mender/server/` | Mender OSS server bring-up (`up.sh` clones + composes Mender at a pinned tag, with its own secrets and gateway certificate) | theia `deploy/mender/server/` |
 | `mender/artifact/` | `build-artifact.sh` — pack a Theia release-dir into a `.mender` artifact | theia `deploy/mender/build-artifact.sh` |

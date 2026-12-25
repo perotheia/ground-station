@@ -24,7 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import require_key
-from ..clients import mender_client, plane_client, resolve_fleet
+from ..clients import mender_client, plane_client, resolve_fleet, split_error
 from ..colony_client import colony_client
 from ..settings import settings
 
@@ -104,19 +104,17 @@ def runtime_plane() -> dict:
     each marked `locked` once it's been deployed (UF immutability)."""
     s = settings()
     try:
-        rel = plane_client(s).runtime_catalog()
+        rel, error = split_error(plane_client(s).runtime_catalog())
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"runtime plane: {e}")
     locked = _deployed_versions(s)
     pc = plane_client(s)
     for r in rel:
-        if "_error" in r:
-            continue
         key = r.get("key") or r.get("version")
         r["too_old"] = too_old(str(r.get("version") or ""))
         r["locked"] = key in locked or str(r.get("version")) in locked
         r["pinned"] = pc.runtime_is_pinned(key) if key else False
-    return {"plane": "runtime", "releases": rel}
+    return {"plane": "runtime", "releases": rel, **error}
 
 
 @router.get("/apps")
@@ -124,7 +122,7 @@ def apps_plane() -> dict:
     """The Software-Package catalog — every published SWP version, keyed fleet/app/ver."""
     s = settings()
     try:
-        cat = plane_client(s).swp_catalog()
+        cat, error = split_error(plane_client(s).swp_catalog())
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"package plane: {e}")
     # group by fleet → app → versions for the UI's vendoring tree
@@ -132,8 +130,6 @@ def apps_plane() -> dict:
     locked = _deployed_versions(s)
     tree: dict[str, dict[str, list[dict]]] = {}
     for a in cat:
-        if "_error" in a:
-            continue
         fleet = a.get("fleet", "?")
         app = a.get("app", "?")
         ver = a.get("version")
@@ -155,7 +151,7 @@ def apps_plane() -> dict:
             "locked": str(a.get("artifact") or "") in locked or str(ver) in locked,
             "key": a.get("_key"), "files": a.get("files", []),
         })
-    return {"plane": "swp", "swp": cat, "apps": cat, "tree": tree}
+    return {"plane": "swp", "swp": cat, "apps": cat, "tree": tree, **error}
 
 
 @router.get("/roles")
@@ -164,20 +160,18 @@ def roles_plane() -> dict:
     grouped fleet → version → roles, each marked `locked` when deployed."""
     s = settings()
     try:
-        cat = plane_client(s).roles_catalog()
+        cat, error = split_error(plane_client(s).roles_catalog())
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"roles plane: {e}")
     locked = _deployed_versions(s)
     tree: dict[str, dict[str, list[dict]]] = {}
     for r in cat:
-        if "_error" in r:
-            continue
         fleet, ver = r.get("fleet", "?"), r.get("version", "?")
         tree.setdefault(fleet, {}).setdefault(ver, []).append({
             "role": r.get("role"), "key": r.get("key"), "size": r.get("size"),
             "locked": str(ver) in locked,
         })
-    return {"plane": "roles", "roles": cat, "tree": tree}
+    return {"plane": "roles", "roles": cat, "tree": tree, **error}
 
 
 # ── Distributions (UF concept): a bundle {app(s) + ABI-agnostic runtime} ─────
@@ -203,7 +197,8 @@ def distributions_plane() -> dict:
     """Every Distribution bundle (name/version → runtime_version + apps)."""
     s = settings()
     try:
-        return {"plane": "distributions", "distributions": plane_client(s).distributions_catalog()}
+        cat, error = split_error(plane_client(s).distributions_catalog())
+        return {"plane": "distributions", "distributions": cat, **error}
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"distributions plane: {e}")
 

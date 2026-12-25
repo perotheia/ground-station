@@ -100,6 +100,8 @@ export const api = {
   connect: (mac, fleet, group, name) =>
     call('/devices/connect', { method: 'POST', body: JSON.stringify({ mac, fleet, group, name }) }),
   decommission: (id) => call(`/devices/${id}`, { method: 'DELETE' }),
+  // a device that waits and that nobody will accept
+  rejectDevice: (id) => call(`/devices/${id}/reject`, { method: 'POST' }),
   // pin guards a device from deletion (unpin before delete)
   pinDevice: (id, pinned) =>
     call(`/devices/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) }),

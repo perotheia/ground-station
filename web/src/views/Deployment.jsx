@@ -1,8 +1,10 @@
 import React, { useState, useMemo, useEffect } from 'react'
 import { deviceLabel } from '../device'
+import { Overlay } from '../components/Overlay'
 import { api } from '../api'
 import { whenShort, zone } from '../time'
-import { usePoll, useDeploymentDevices } from '../App'
+import { usePoll, useDeploymentDevices, _depFailed } from '../App'
+import { Empty, Installed, useTheiaReleases } from '../components/Empty'
 import { AddDeviceModal } from '../components/AddDeviceModal'
 
 // The Deployment board — Update Factory's 3-column heart, retargeted to our two
@@ -53,7 +55,7 @@ function CleanupDialog({ device, onClose, onRun }) {
     </label>
   )
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[28rem] p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-medium flex-1" style={{ color: '#E57373' }}>Cleanup {deviceLabel(device)}</h3>
@@ -66,11 +68,11 @@ function CleanupDialog({ device, onClose, onRun }) {
         <button className="btn w-full mt-3" disabled={!app && !runtime && !mender}
                 onClick={() => onRun({ app, runtime, mender })}>Cleanup →</button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
-function Targets({ sel, setSel, onAssigned }) {
+function Targets({ sel, setSel, releases }) {
   const { data, loading, error, refresh } = usePoll(() => api.devices(), [], 6000)
   // the same LAZY observability pass as the Fleet view (com ListMachines — slow),
   // merged by id, so a target shows the same observability as in Fleet.
@@ -134,7 +136,7 @@ function Targets({ sel, setSel, onAssigned }) {
                   title={sel === d.id ? 'click again to clear the filter' : 'filter Action History to this target'}>
                 <td className="cell font-mono text-xs">{deviceLabel(d)}</td>
                 <td className="cell text-xs text-muted">{d.base_version || '—'}</td>
-                <td className="cell text-xs text-muted">{d.artifact || '—'}</td>
+                <td className="cell text-xs text-muted"><Installed name={d.artifact} releases={releases} /></td>
                 <td className="cell"><StatusDot s={d.connected} why={d.observability_error} /></td>
                 <td className="cell text-right whitespace-nowrap" onClick={(e) => e.stopPropagation()}>
                   {confirm === `del:${d.id}`
@@ -157,7 +159,7 @@ function Targets({ sel, setSel, onAssigned }) {
         </table>
       </div>
       {note && <div className="px-3 py-1 text-[11px] text-slate-300 border-t border-edge">{note}</div>}
-      <TargetDetails dev={selDev} />
+      <TargetDetails dev={selDev} releases={releases} />
       <div className="px-3 py-1.5 border-t border-edge text-[11px] text-muted">
         Total Targets: {devices.length}
       </div>
@@ -181,7 +183,7 @@ function Kv({ k, v, mono }) {
 // The bottom Target-Details pane — read-only details (the deploy happens via the
 // top select-target + select-release + [Deploy →] bar; cleaner than an inline
 // assign). Base is the LIVE supervisor-reported release (stateless).
-function TargetDetails({ dev }) {
+function TargetDetails({ dev, releases }) {
   if (!dev) return (
     <div className="border-t border-edge bg-sidebar/30 p-3 text-xs text-muted">Select a target to see details.</div>
   )
@@ -194,7 +196,7 @@ function TargetDetails({ dev }) {
         <Kv k="Base runtime" v={dev.base_version
           ? `${dev.base_version}${dev.base_source === 'live' ? ' (live)' : ''}`
           : '— (no runtime reported)'} />
-        <Kv k="App" v={dev.artifact || '—'} />
+        <Kv k={releases.some((a) => a.name === dev.artifact) ? 'Runtime (Mender)' : 'App'} v={dev.artifact || '—'} />
         <Kv k="Connected" v={dev.connected === 'unknown'
           ? `observability: unknown${dev.observability_error ? ` (${dev.observability_error})` : ''}`
           : (dev.connected || '… (observability pending)')} />
@@ -236,13 +238,13 @@ function lifecycle(d) {
   if (st === 'already-installed') return _OK
   return { text: st || 'pending', color: '#64B5F6' }   // pending / scheduled / …
 }
-function actionLabel(d) {
+function actionLabel(d, releases) {
   if (d.authority === 'base') {
     const [name, sub] = ACTION_LABEL[d.kind] || [d.kind || 'base', '']
     return { name, sub: `${d.rig || ''}${sub ? ' · ' + sub : ''}`.trim() }
   }
   // app (Mender): the artifact is the SWP; the deployment name carries the role.
-  return { name: 'App', sub: d.artifact_name || d.name || '' }
+  return { name: releases.some((a) => a.name === d.artifact_name) ? 'Runtime' : 'App', sub: d.artifact_name || d.name || '' }
 }
 
 const _FINISHED = ['finished', 'finished/success', 'success', 'failure', 'aborted', 'already-installed']
@@ -316,8 +318,8 @@ function groupDeployments(rows) {
   })).sort((a, b) => Math.max(...b.items.map(epochOf)) - Math.max(...a.items.map(epochOf)))
 }
 
-function ActionHistory({ targetName, targetId }) {
-  const { data, refresh } = usePoll(() => api.deployments(), [], 4000)
+function ActionHistory({ targetName, targetId, releases }) {
+  const poll = usePoll(() => api.deployments(), [], 4000), { data, refresh } = poll
   // a selected target: an app (Mender) deployment is its history only when the
   // device is in the deployment's DEVICE LIST (not when the name mentions it).
   const appDeps = (data?.deployments || []).filter((d) => d.authority === 'app')
@@ -344,12 +346,16 @@ function ActionHistory({ targetName, targetId }) {
 
   let rows = data?.deployments || []
   // TOGGLE filter: a selected target scopes the view; deselect → global.
-  if (targetName) {
+  if (targetId) {
     rows = rows.filter((d) => (d.authority === 'base' && d.rig === targetName)
       || (d.authority === 'app' && (depDevices[d.id] || []).some((x) => x.id === targetId)))
   }
   if (clearedBefore) rows = rows.filter((d) => d.authority !== 'app' || epochOf(d) > clearedBefore)
   const groups = groupDeployments(rows).slice(0, 40)
+  // a target's own history needs each deployment's list of devices: say what is not read yet, never "none"
+  const missing = targetId ? appDeps.filter((d) => !depDevices[d.id]) : []
+  const failed = missing.filter((d) => _depFailed.has(d.id)).length
+  const notRead = Object.entries(data?.errors || {}).map(([k, v]) => `${k === 'app' ? 'Mender' : 'colony'}: ${v}`)
 
   return (
     <div className="pane min-h-0">
@@ -395,7 +401,7 @@ function ActionHistory({ targetName, targetId }) {
                 </tr>
               )
               const childRows = (expanded ? items : []).map((d) => {
-                const lc = lifecycle(d); const a = actionLabel(d); const live = isLive(d)
+                const lc = lifecycle(d); const a = actionLabel(d, releases); const live = isLive(d)
                 // this device's outcome in an app deployment: a health-gate rollback is named (live T8 2026-11-19)
                 const mine = d.authority === 'app' && targetId
                   ? (depDevices[d.id] || []).find((x) => x.id === targetId) : null
@@ -418,7 +424,10 @@ function ActionHistory({ targetName, targetId }) {
               })
               return <React.Fragment key={k}>{parent}{childRows}</React.Fragment>
             })}
-            {groups.length === 0 && <tr><td className="cell text-muted" colSpan={5}>no actions yet</td></tr>}
+            {notRead.map((t) => <tr key={t}><td className="cell text-red-400 text-xs" colSpan={5}>{t}</td></tr>)}
+            {missing.length > 0 && <tr><td className="cell text-muted text-xs" colSpan={5} data-testid="history-missing">
+              {failed ? `the devices of ${failed} deployment(s) could not be read, asking again` : `reading ${missing.length} deployment(s)…`}</td></tr>}
+            {!missing.length && !notRead.length && <Empty of={poll} none="no actions yet" colSpan={5} some={groups.length > 0} />}
           </tbody>
         </table>
       </div>
@@ -428,8 +437,8 @@ function ActionHistory({ targetName, targetId }) {
 
 // ── Column 2 (P4): Distributions — pick a PREPARED distribution to deploy ────
 function DistributionsColumn({ sel, setSel }) {
-  const { data } = usePoll(() => api.distributions(), [], 10000)
-  const dists = (data?.distributions || []).filter((d) => !d._error)
+  const poll = usePoll(() => api.distributions(), [], 10000)
+  const dists = poll.data?.distributions || []
   return (
     <div className="pane min-h-0">
       <div className="pane-head">Distributions
@@ -440,7 +449,7 @@ function DistributionsColumn({ sel, setSel }) {
             <tr><th className="th">Name</th><th className="th">Version</th><th className="th">Arity</th></tr>
           </thead>
           <tbody className="divide-y divide-edge/40">
-            {dists.length === 0 && <tr><td className="cell text-muted" colSpan={3}>no distributions — prepare one in Distributions</td></tr>}
+            <Empty of={poll} colSpan={3} some={dists.length > 0} none="no distributions — prepare one in Distributions" />
             {dists.map((d) => {
               const k = `${d.name}/${d.version}`
               return (
@@ -502,7 +511,7 @@ function DeployDistDialog({ dist, devices, onClose, onDone }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[34rem] p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-medium flex-1" style={{ color: '#4A90E2' }}>Deploy {dist.name}:{dist.version}</h3>
@@ -528,7 +537,7 @@ function DeployDistDialog({ dist, devices, onClose, onDone }) {
         {msg && <div className="text-xs text-red-400 mt-2">{msg}</div>}
         <button className="btn w-full mt-4" disabled={busy} onClick={deploy}>{busy ? 'deploying…' : 'Deploy →'}</button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
@@ -537,6 +546,7 @@ export function Deployment() {
   const [selDist, setSelDist] = useState(null)
   const { data: devData } = usePoll(() => api.devices(null, 'accepted'), [], 8000)
   const devices = devData?.devices || []
+  const releases = useTheiaReleases()
   const target = devices.find((d) => d.id === selTarget)
   const [showDeploy, setShowDeploy] = useState(false)
   const [msg, setMsg] = useState(null)
@@ -572,9 +582,9 @@ export function Deployment() {
       {msg && <div className="card px-3 py-1.5 text-xs text-slate-300">{msg}</div>}
       {/* 3-column board: Targets | Distributions | Action History */}
       <div className="flex-1 grid grid-cols-3 grid-rows-1 gap-2 min-h-0">
-        <Targets sel={selTarget} setSel={setSelTarget} />
+        <Targets sel={selTarget} setSel={setSelTarget} releases={releases} />
         <DistributionsColumn sel={selDist} setSel={setSelDist} />
-        <ActionHistory targetName={target?.name} targetId={target?.id} />
+        <ActionHistory targetName={target?.name} targetId={target?.id} releases={releases} />
       </div>
       {showDeploy && selDist && <DeployDistDialog dist={selDist} devices={devices}
         onClose={() => setShowDeploy(false)}

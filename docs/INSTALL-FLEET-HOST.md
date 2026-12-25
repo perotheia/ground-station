@@ -68,7 +68,7 @@ ENV
 chmod 600 ground-station/.env
 
 # 3. the GS
-cd ground-station && docker compose -f docker-compose.yml up -d --build && tools/s3-init.sh
+cd ground-station && docker compose -f docker-compose.yml up -d --build   # makes its buckets by itself
 
 # 4. the OTA signing key (private key stays here) + its public half in the provisioning plane
 cd ~/fleet/secrets/swp-signing && (umask 077; openssl genrsa -out artifact-signing-key.pem 3072)

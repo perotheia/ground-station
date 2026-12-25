@@ -145,6 +145,8 @@ def run(env):
         open_fleet(page)
         time.sleep(0.5)
 
+        page.locator(".pane-head select").first.select_option("all")   # it opens without the pending ones
+
         # ── 1. ONE list: the colony-only SK row + the com badges ──
         sk = page.get_by_test_id("row-sk-1")
         check("SK-like colony-only row visible", sk.is_visible() and sk.get_by_test_id("src-colony").is_visible())

@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from ..auth import require_key
-from ..clients import mender_client, plane_client, resolve_fleet
+from ..clients import mender_client, plane_client, resolve_fleet, split_error
 from ..colony_client import colony_client
 from .artifacts import refuse_together
 from .devices import _flatten  # shared device flatten helper
@@ -81,14 +81,14 @@ def list_rollouts() -> dict:
     reconciled against live Mender state so `status` reflects finished phases."""
     s = settings()
     out = []
-    for ro in plane_client(s).rollouts_catalog():
-        if isinstance(ro, dict) and "_error" not in ro:
-            try:
-                ro = _reconcile_rollout(s, ro)
-            except Exception:  # noqa: BLE001
-                pass
+    rows, error = split_error(plane_client(s).rollouts_catalog())
+    for ro in rows:
+        try:
+            ro = _reconcile_rollout(s, ro)
+        except Exception:  # noqa: BLE001
+            pass
         out.append(ro)
-    return {"plane": "rollouts", "rollouts": out}
+    return {"plane": "rollouts", "rollouts": out, **error}
 
 
 def _rollout_sw_compare(s, doc: dict) -> list[dict]:

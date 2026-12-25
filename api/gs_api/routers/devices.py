@@ -633,6 +633,27 @@ def decommission(device_id: str) -> dict:
             "auth_sets_cleared": result.get("auth_sets_cleared", [])}
 
 
+@router.post("/{device_id}/reject", dependencies=[Depends(_require_key)])
+def reject(device_id: str) -> dict:
+    """Put away a device that waits and that nobody will accept. Rejected, not deleted: a deleted one that still
+    runs asks again and is back in the list. Only a pending one: an accepted device keeps its place."""
+    m = mender_client(settings())
+    try:
+        dev = next((d for d in m.auth_devices() if d.get("id") == device_id), None)
+        if dev is None:
+            raise HTTPException(status_code=404, detail=f"no device {device_id}")
+        if dev.get("status") != "pending":
+            raise HTTPException(status_code=409, detail=f"the device is {dev.get('status')}, not pending")
+        for a in dev.get("auth_sets") or []:
+            if a.get("status") == "pending":
+                m.set_auth_status(device_id, a["id"], "rejected")
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"reject: {e}")
+    return {"device_id": device_id, "rejected": True}
+
+
 # ── Enrolment helpers (Create New Target modal) ──────────────────────────────
 @router.get("/probe")
 def probe(host: str, user: str | None = None) -> dict:

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react'
+import { Overlay } from './Overlay'
 import { api } from '../api'
 import { AlreadyRunning, useRuns } from './RunDrawer'
 
@@ -163,7 +164,7 @@ export function AddDeviceModal({ onClose, onStarted }) {
   )
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[34rem] p-5" data-testid="add-device" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-4">
           <h3 className="font-medium text-center flex-1" style={{ color: '#4A90E2' }}>Add device</h3>
@@ -214,6 +215,6 @@ export function AddDeviceModal({ onClose, onStarted }) {
           Add device checks ssh (8 s), then provisions the board and accepts it in Mender. Progress opens in the run drawer.
         </div>
       </div>
-    </div>
+    </Overlay>
   )
 }

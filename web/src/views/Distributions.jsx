@@ -1,4 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react'
+import { Overlay } from '../components/Overlay'
+import { Empty, emptyWhy } from '../components/Empty'
 import { api } from '../api'
 import { usePoll } from '../App'
 
@@ -14,7 +16,7 @@ import { usePoll } from '../App'
 const ABIS = ['bookworm-arm64', 'focal-arm64', 'jammy-arm64', 'noble-amd64', 'ubuntu24', 'arm64', 'amd64']
 const abiOf = (key) => ABIS.find((x) => (key || '').includes(x)) || ''
 
-function NewDistDialog({ apps, runtimes, swpBuilds, onClose, onDone }) {
+function NewDistDialog({ storeError, apps, runtimes, swpBuilds, onClose, onDone }) {
   const [name, setName] = useState('')
   const [appSel, setAppSel] = useState('')        // "fleet/app/version"
   const [roleRt, setRoleRt] = useState({})        // roleName -> runtime_build key
@@ -45,12 +47,13 @@ function NewDistDialog({ apps, runtimes, swpBuilds, onClose, onDone }) {
     setBusy(false)
   }
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
+    <Overlay onClose={onClose}>
       <div className="card w-[40rem] p-5 max-h-[90vh] overflow-auto" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center mb-3">
           <h3 className="font-medium flex-1" style={{ color: '#4A90E2' }}>Prepare a Distribution</h3>
           <button className="text-slate-400 hover:text-slate-200" onClick={onClose}>✕</button>
         </div>
+        {storeError && <div className="text-xs text-red-400 mb-2" data-testid="store-error">{storeError}</div>}
         <div className="flex gap-2 mb-3 items-center">
           <input className="input flex-1 text-sm" placeholder="distribution name (e.g. vehicle)" value={name} onChange={(e) => setName(e.target.value)} />
           {app && <span className="text-xs text-muted whitespace-nowrap">v{version} · {abi || 'any'}</span>}
@@ -81,17 +84,17 @@ function NewDistDialog({ apps, runtimes, swpBuilds, onClose, onDone }) {
         {err && <div className="text-xs text-red-400 mt-2">{err}</div>}
         <button className="btn w-full mt-4" disabled={busy} onClick={save}>{busy ? '…' : '💾 Save Distribution'}</button>
       </div>
-    </div>
+    </Overlay>
   )
 }
 
 export function Distributions() {
-  const { data, refresh } = usePoll(() => api.distributions(), [], 10000)
-  const { data: appData } = usePoll(() => api.appsPlane(), [], 15000)
-  const { data: rtData } = usePoll(() => api.runtimePlane(), [], 15000)
+  const poll = usePoll(() => api.distributions(), [], 10000), { data, refresh } = poll
+  const appPoll = usePoll(() => api.appsPlane(), [], 15000), { data: appData } = appPoll
+  const rtPoll = usePoll(() => api.runtimePlane(), [], 15000), { data: rtData } = rtPoll
   const [showNew, setShowNew] = useState(false)
   const [sel, setSel] = useState(null)                 // "name/version" → detail panel
-  const dists = (data?.distributions || []).filter((d) => !d._error)
+  const dists = data?.distributions || []
   const selDist = dists.find((d) => `${d.name}/${d.version}` === sel)
 
   const apps = useMemo(() => {
@@ -101,7 +104,7 @@ export function Distributions() {
         for (const v of vers) out.push({ fleet, app, version: v.version, arity: v.arity, roles: v.roles || [] })
     return out
   }, [appData])
-  const runtimes = (rtData?.releases || []).filter((r) => !r._error).map((r) => r.key || r.version)
+  const runtimes = (rtData?.releases || []).map((r) => r.key || r.version)
   const swpBuilds = apps.map((a) => a.app + '-' + a.version)   // SWP build keys (abi from name when present)
 
   const del = async (d) => {
@@ -122,7 +125,7 @@ export function Distributions() {
             <tr><th className="th">Name</th><th className="th">Version</th><th className="th">Arity</th><th className="th">Roles (abi · runtime · app)</th><th className="th text-right">ACT</th></tr>
           </thead>
           <tbody className="divide-y divide-edge/40">
-            {dists.length === 0 && <tr><td className="cell text-muted" colSpan={5}>no distributions — prepare one from a runtime + app</td></tr>}
+            <Empty of={poll} colSpan={5} some={dists.length > 0} none="no distributions — prepare one from a runtime + app" />
             {dists.map((d) => {
               const k = `${d.name}/${d.version}`
               return (
@@ -178,7 +181,7 @@ export function Distributions() {
               </div>
             </div>}
       </div>
-      {showNew && <NewDistDialog apps={apps} runtimes={runtimes} swpBuilds={swpBuilds}
+      {showNew && <NewDistDialog storeError={emptyWhy(appPoll) || emptyWhy(rtPoll)} apps={apps} runtimes={runtimes} swpBuilds={swpBuilds}
         onClose={() => setShowNew(false)} onDone={() => { setShowNew(false); refresh() }} />}
     </div>
   )
