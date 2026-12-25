@@ -70,3 +70,23 @@ The operator UX is `gs-web` over `gs-api`: six views (Deployment, Fleet,
 Releases, Distributions, Rollouts, Vehicles; `web/src/App.jsx`). `fleet.py` remains the
 command-line client of the Mender Management API and `tools/gs.py` the scriptable
 client of the GS API. The design it was built from is kept in `docs/design/`.
+
+### Vehicles: an update that all boards keep or none
+
+A vehicle is several boards. A package made for several boards at once (`theia release-swp … --together`) is laid
+by a board only while an update is open for it on the vehicle, and all boards keep it or all go back. Mender brings
+the packages, one deployment for each board; UCM on the vehicle's first board lets all commit or takes all back.
+The ground station opens the update with UCM first and makes the deployments after it.
+
+| call | what it does |
+|---|---|
+| `GET /api/vehicles` | the vehicles of the fleet and their boards |
+| `GET /api/vehicles/{vid}/update` | the vehicle's last update: UCM's own record, a row for each board, and Mender's word beside it, so that a board that cannot reach the vehicle's store is still seen |
+| `POST /api/vehicles/{vid}/update` | start one: a `name` and, for each board, its `device` and its `artifact`. Everything is checked first (each board is the vehicle's, the package is one made with `--together`, its device type and runtime fit); then UCM opens its record or says why not; then a deployment for each board that does not run its release yet. If one of them cannot be made, UCM is told to go back and nothing stays |
+| `POST /api/vehicles/{vid}/go` | the person's word to keep it, where UCM is set to wait for it (`name`, `try_nr`) |
+| `POST /api/vehicles/{vid}/back` | take it back, at any time before `go`. After `go` the way back is a new update with the former release |
+
+The three calls that change something need the API key. A package made without `--together` is refused here, and
+one made with it is refused on the Rollouts page: there each board would keep it alone. The operator's walk through
+the Vehicles page is in the wiki (Operator Guide, section 9); what a board does with such a package is in the
+`theia` repository, `platform/runtime/ota/README.md`.
