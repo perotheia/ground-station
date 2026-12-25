@@ -36,6 +36,10 @@ def update(page, name, artifact):
     return d
 
 
+def mock(what):
+    urllib.request.urlopen(r.BASE + "__mock/" + what)
+
+
 def wait(page, state, seconds=20):
     page.wait_for_selector(f"[data-testid=update-4801][data-state={state}]", timeout=seconds * 1000)
     return page.get_by_test_id("vehicle-4801").inner_text()
@@ -86,6 +90,13 @@ def run():
         text = wait(page, "held")
         check("held by all: a person is asked, with the time left", "waits for the word" in text and "left" in text, text)
         shot(page, "held")
+        mock("zonal?off=1")
+        text = wait(page, "open", 12)
+        check("a board fell silent: named, and no go", "zonal-1 has not been heard of" in page.get_by_test_id("update-silent").inner_text()
+              and "not heard of for 42 s" in text and page.get_by_test_id("say-go").count() == 0, text)
+        shot(page, "silent")
+        mock("zonal?off=0")
+        wait(page, "held", 12)
         page.get_by_test_id("say-go").click()
         text = wait(page, "done")
         check("done: each board says good", page.get_by_test_id("board-zonal-1").get_by_test_id("board-word").inner_text() == "good", text)
@@ -96,11 +107,39 @@ def run():
         check("one fails: all back, and why", "zonal-1: car_app does not stay up" in page.get_by_test_id("update-reason").inner_text(), text)
         shot(page, "back")
 
-        update(page, "autumn", "car-1.1.0-trixie-arm64").get_by_test_id("update-start").click()
+        update(page, "autumn", "car-1.0.0-trixie-arm64").get_by_test_id("update-start").click()
         wait(page, "open", 8)
         page.get_by_test_id("say-back").click()
         wait(page, "back")
         check("a person takes it back", "a person" in page.get_by_test_id("update-reason").inner_text())
+
+        d = update(page, "winter", "car-1.0.0-trixie-arm64")
+        d.get_by_test_id("update-start").click()
+        wait(page, "held")
+        mock("zonal?off=0&cut=1")
+        page.get_by_test_id("say-go").click()
+        text = wait(page, "broken")
+        on, back = page.get_by_test_id("repair-on"), page.get_by_test_id("repair-back")
+        check("broken: both ways out are offered, by name", on.inner_text() == "Bring zonal-1 to car-1.0.0-trixie-arm64…"
+              and back.inner_text() == "Take master-0 to car-1.1.0-trixie-arm64 again…", (on.inner_text(), back.inner_text()))
+        shot(page, "broken")
+        back.click()
+        d = page.get_by_test_id("vehicle-update")
+        expect(d.locator("select[name=artifact-zonal-1] option[value='car-1.1.0-trixie-arm64']")).to_be_attached(timeout=5000)
+        check("the way back is chosen for both", [d.locator(f"select[name=artifact-{b}]").input_value() for b in ("master-0", "zonal-1")]
+              == ["car-1.1.0-trixie-arm64"] * 2)
+        d.get_by_role("button", name="Close").click()
+        on.click()
+        check("one line why it cannot start yet", "a name" in d.get_by_test_id("update-why").inner_text())
+        d.locator("input[name=update-name]").fill("mend")
+        check("only the board that changes is counted", d.get_by_test_id("update-start").inner_text() == "Update 1 board")
+        shot(page, "mend")
+        d.get_by_test_id("update-start").click()
+        wait(page, "open", 8)
+        check("the other is good at once", page.get_by_test_id("board-master-0").get_by_test_id("board-word").inner_text().startswith("good"))
+        wait(page, "held")
+        page.get_by_test_id("say-go").click()
+        wait(page, "done")
         check("no page errors", not errors, errors[:3])
         br.close()
 

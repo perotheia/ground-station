@@ -146,9 +146,11 @@ function seed() {
     vehicle: { id: 4801, number, link: 'eth0', board: `${role}-${number}`, problem: null } })
   board('car-a', 'mock-ca000000', 'master', 0, '10.0.0.151', '100.64.0.21')
   board('car-b', 'mock-cb000000', 'zonal', 1, '10.0.0.152', '100.64.0.22')
-  state.artifacts.unshift({ ...artifact('car-1.1.0-trixie-arm64', true, past + 6000), together: true },
+  state.artifacts.unshift({ ...artifact('car-1.0.0-trixie-arm64', true, past + 5000), together: true },
+    { ...artifact('car-1.1.0-trixie-arm64', true, past + 6000), together: true },
     { ...artifact('car-1.2.0-trixie-arm64', true, past + 7000), together: true })
   state.campaign = null
+  state.off = false
   state.tries = 0
   state.deps = []
   state.runs.push(makeRun('ai64-proto', 'provision', { created: past }))
@@ -218,7 +220,8 @@ function depView(dep) {
 }
 const STEP = { downloading: 'laying', installing: 'checking' }
 
-// ── vehicles: car-1.1.0 is held by both boards until a person says go; car-1.2.0 fails on zonal-1 and all go back ──
+// ── vehicles: car-1.1.0 is held by both boards until a person says go; car-1.2.0 fails on zonal-1 and all go back;
+//    /__mock/zonal?off=1: zonal-1 falls silent; its word comes back with off=0, and a `go` said since ends as broken ──
 function campaignView() {
   const c = state.campaign
   if (!c) return { valid: true, name: '', try: 0, state: 'none', reason: '', opened_at: 0, ends_at: 0, boards: [] }
@@ -227,15 +230,24 @@ function campaignView() {
     if (bad) Object.assign(c, { state: 'back', reason: 'zonal-1: car_app does not stay up' })
     else c.held = true
   }
+  if (c.state === 'go' && c.cut && Date.now() - c.go > 1000) {
+    Object.assign(c, { state: 'broken', reason: 'zonal-1: the board was restarted while it held; kept by master-0' })
+    state.rigs['car-a'].artifact = c.boards[0].release
+  }
   if (c.state === 'go' && Date.now() - c.go > 3000) {
     c.state = 'done'
     for (const b of c.boards) state.rigs[b.device].artifact = b.release
   }
   const step = c.state === 'open' ? (c.held ? 'checked' : t < PENDING_MS ? '' : 'checking') : c.state === 'go' ? 'checked' : 'done'
   const result = c.state === 'done' ? 'good' : c.state === 'back' ? 'back' : ''
-  return { valid: true, name: c.name, try: c.try, state: c.state === 'open' && c.held ? 'held' : c.state, reason: c.reason || '',
+  return { valid: true, name: c.name, try: c.try, state: c.state === 'open' && c.held && !state.off ? 'held' : c.state, reason: c.reason || '',
     opened_at: c.created / 1000, ends_at: c.created / 1000 + 1200,
-    boards: c.boards.map((b) => ({ ...b, step, result, reason: c.state === 'back' ? c.reason : '' })) }
+    boards: c.boards.map((b) => {
+      const kept = c.state === 'broken' ? b.board === 'master-0' : c.state === 'done'
+      const row = { ...b, step, result: c.state === 'broken' ? (kept ? 'good' : 'back') : result, reason: c.state === 'back' ? c.reason : '',
+        runs: kept || step === 'checked' ? b.release : b.former, silent_s: step === 'checked' && state.off && b.board === 'zonal-1' ? 42 : 0 }
+      return b.former === b.release ? { ...row, step: 'done', result: 'good', reason: 'it ran this before' } : row
+    }) }
 }
 function vehicleView() {
   const boards = Object.values(state.rigs).filter((r) => r.vehicle && r.mender_id)
@@ -322,6 +334,11 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname
   const m = req.method
   if (p === '/__mock/reset' && m === 'POST') { seed(); return send(res, 200, { ok: true }) }
+  if (p === '/__mock/zonal') {
+    state.off = url.searchParams.get('off') === '1'
+    if (url.searchParams.get('cut') === '1') state.campaign.cut = true
+    return send(res, 200, {})
+  }
   if (!p.startsWith('/api/')) return serveStatic(req, res, p)
   let mm
   // ── the provisioning contract ──
@@ -405,7 +422,7 @@ const server = http.createServer(async (req, res) => {
     const rows = vehicleView().boards
     state.campaign = { name: b.name, try: ++state.tries, state: 'open', created: Date.now(), boards: b.boards.map((x) => {
       const r = rows.find((y) => y.mender_id === x.device)
-      return { board: r.board, device: r.device, release: x.artifact }
+      return { board: r.board, device: r.device, release: x.artifact, former: r.artifact }
     }) }
     return send(res, 201, { vehicle: 4801, name: b.name, try: state.tries, deployments: [] })
   }

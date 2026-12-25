@@ -14,6 +14,7 @@ const STATE = {
   back: ['taken back on every board', 'text-amber-300'],
   broken: ['broken: not every board kept it, a person is needed', 'text-red-300'],
 }
+const SILENT = 15          // seconds: as UCM counts it
 const over = (c) => !c?.valid || !['open', 'held', 'go'].includes(c.state)
 
 function left(ends) {
@@ -23,11 +24,25 @@ function left(ends) {
 
 function boardWord(b) {
   if (!b?.step) return 'not begun'
-  if (b.step !== 'done') return b.step === 'checked' ? 'checked, waits' : b.step
+  if (b.step === 'checked') return b.silent_s > SILENT ? `checked, not heard of for ${b.silent_s} s` : 'checked, waits'
+  if (b.step !== 'done') return b.step
   return b.result || '—'
 }
 
-function UpdateState({ v, u, onSaid }) {
+// After `broken`: all boards to the new release, or all to the one before. A board that has it already is good at once.
+function repairs(v, c) {
+  if (c?.state !== 'broken') return []
+  const kept = c.boards.filter((b) => b.result === 'good'), gone = c.boards.filter((b) => b.result !== 'good')
+  const ids = Object.fromEntries(v.boards.map((b) => [b.board, b.mender_id]))
+  const all = (of) => Object.fromEntries(c.boards.map((b) => [ids[b.board], of(b)]).filter(([id, a]) => id && a))
+  const say = (rows, of) => rows.map((b) => `${b.board} to ${of(b)}`).join(', ')
+  const before = (b) => (b.result === 'good' ? b.former : b.runs)
+  const out = [{ key: 'on', text: `Bring ${say(gone, (b) => b.release)}`, pick: all((b) => b.release) }]
+  if (kept.every((b) => b.former)) out.push({ key: 'back', text: `Take ${say(kept, before)} again`, pick: all(before) })
+  return out
+}
+
+function UpdateState({ v, u, onSaid, onRepair }) {
   const [busy, setBusy] = useState(null)
   const [err, setErr] = useState(null)
   const c = u?.campaign
@@ -39,6 +54,7 @@ function UpdateState({ v, u, onSaid }) {
   if (!u) return <div className="text-xs text-muted">reading the vehicle…</div>
   const [text, tone] = STATE[c?.state] || [c?.state, 'text-muted']
   const waits = c?.valid && ['open', 'held'].includes(c.state)
+  const quiet = waits ? c.boards.filter((b) => b.step === 'checked' && b.silent_s > SILENT) : []
   return (
     <div data-testid={`update-${v.id}`} data-state={c?.valid ? c.state : 'unknown'}>
       {u.error && <div className="text-xs text-amber-300" data-testid="vehicle-error">the vehicle does not answer: {u.error}</div>}
@@ -57,6 +73,14 @@ function UpdateState({ v, u, onSaid }) {
         </div>
       )}
       {c?.reason && <div className="text-xs text-slate-200 mb-2 break-words" data-testid="update-reason">{c.reason}</div>}
+      {quiet.length > 0 && <div className="text-xs text-amber-300 mb-2" data-testid="update-silent">
+        {quiet.map((b) => b.board).join(', ')} {quiet.length > 1 ? 'have' : 'has'} not been heard of: switched off? Without it nothing is kept.</div>}
+      {repairs(v, c).length > 0 && (
+        <div className="flex flex-wrap gap-2 mb-2">
+          {repairs(v, c).map((x) => <button key={x.key} className="btn-ghost text-xs" data-testid={`repair-${x.key}`}
+            onClick={() => onRepair(x.pick)}>{x.text}…</button>)}
+        </div>
+      )}
       {err && <div className="text-xs text-red-400 mb-2">{err}</div>}
       {u.mender_error && <div className="text-xs text-amber-300 mb-2">{u.mender_error}</div>}
     </div>
@@ -67,7 +91,7 @@ function Vehicle({ v }) {
   const [u, setU] = useState(null)
   const [err, setErr] = useState(null)
   const [n, again] = useState(0)
-  const [dialog, setDialog] = useState(false)
+  const [dialog, setDialog] = useState(null)               // {} = open; {mender_id: artifact} = with these chosen
   // one request at a time: every 5 s while an update runs, every 30 s else
   useEffect(() => {
     let live = true, timer = null
@@ -91,15 +115,15 @@ function Vehicle({ v }) {
       <div className="flex items-center gap-3 mb-2">
         <h3 className="font-semibold">Vehicle {v.id}</h3>
         <span className="text-xs text-muted">{v.boards.length} board(s)</span>
-        <button className="btn ml-auto" disabled={!!v.problem || running || v.boards.length < 2} data-testid={`update-btn-${v.id}`}
-                title={v.problem || (running ? 'an update is under way' : v.boards.length < 2 ? 'one board: use a rollout' : '')}
-                onClick={() => setDialog(true)}>Update all boards</button>
+        <button className="btn ml-auto" disabled={!!v.problem || running} data-testid={`update-btn-${v.id}`}
+                title={v.problem || (running ? 'an update is under way' : '')}
+                onClick={() => setDialog({})}>Update all boards</button>
       </div>
       {v.problem && <div className="text-xs text-amber-300 mb-2" data-testid="vehicle-problem">{v.problem}</div>}
       {err && <div className="text-xs text-red-400 mb-2">{err}</div>}
-      <UpdateState v={v} u={u} onSaid={() => again((x) => x + 1)} />
+      <UpdateState v={v} u={u} onSaid={() => again((x) => x + 1)} onRepair={setDialog} />
       <table className="w-full">
-        <thead><tr>{['Board', 'Device', 'Base runtime', 'Runs', 'This update', 'The board says', 'Mender says'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
+        <thead><tr>{['Board', 'Device', 'Base runtime', 'Kept', 'This update', 'The board says', 'Mender says'].map((h) => <th key={h} className="th">{h}</th>)}</tr></thead>
         <tbody className="divide-y divide-edge/40">
           {v.boards.map((b) => {
             const s = said[b.board], w = u?.mender?.[b.device]
@@ -118,22 +142,28 @@ function Vehicle({ v }) {
           })}
         </tbody>
       </table>
-      {dialog && <UpdateDialog v={v} onClose={() => setDialog(false)}
-                               onStarted={() => { setDialog(false); again((x) => x + 1) }} />}
+      {dialog && <UpdateDialog v={v} said={said} first={dialog} onClose={() => setDialog(null)}
+                               onStarted={() => { setDialog(null); again((x) => x + 1) }} />}
     </div>
   )
 }
 
-function UpdateDialog({ v, onClose, onStarted }) {
+function UpdateDialog({ v, said, first, onClose, onStarted }) {
   const [arts, setArts] = useState(null)
   const [name, setName] = useState('')
-  const [pick, setPick] = useState({})
+  const [pick, setPick] = useState(first)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
   useEffect(() => {
     api.menderArtifacts().then((d) => setArts((d?.artifacts || []).filter((a) => a.together))).catch((e) => setErr(e.message))
   }, [])
   const chosen = v.boards.filter((b) => pick[b.mender_id])
+  const runs = (b) => said[b.board]?.runs || b.artifact
+  const change = chosen.filter((b) => pick[b.mender_id] !== runs(b))
+  const gone = arts ? chosen.filter((b) => !arts.some((a) => a.name === pick[b.mender_id])) : []
+  const why = gone.length ? `${pick[gone[0].mender_id]} is not on the Mender server as a package for several boards`
+    : !chosen.length ? 'choose a package for at least one board'
+      : !change.length ? 'every chosen board runs its package already' : !name.trim() ? 'give the update a name' : ''
   const start = async () => {
     setBusy(true); setErr(null)
     try {
@@ -143,8 +173,12 @@ function UpdateDialog({ v, onClose, onStarted }) {
     setBusy(false)
   }
   // the first choice is taken over for the boards that have none yet: mostly it is one package for all
-  const set = (id, a) => setPick((p) => (Object.values(p).some(Boolean) ? { ...p, [id]: a }
-    : Object.fromEntries(v.boards.map((b) => [b.mender_id, a]))))
+  const [filled, setFilled] = useState(false)
+  const set = (id, a) => {
+    const all = !Object.values(pick).some(Boolean) && v.boards.length > 1
+    setFilled(all)
+    setPick(all ? Object.fromEntries(v.boards.map((b) => [b.mender_id, a])) : { ...pick, [id]: a })
+  }
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50" onClick={onClose}>
       <div className="card w-[36rem] p-4" data-testid="vehicle-update" onClick={(e) => e.stopPropagation()}>
@@ -161,7 +195,7 @@ function UpdateDialog({ v, onClose, onStarted }) {
         {v.boards.map((b) => (
           <div key={b.mender_id} className="flex items-center gap-2 mb-2 text-sm">
             <span className="w-40"><span className="font-mono text-xs">{b.board}</span>
-              <span className="block text-[11px] text-muted">{b.device} · runs {b.artifact || '—'}</span></span>
+              <span className="block text-[11px] text-muted">{b.device} · runs {runs(b) || '—'}</span></span>
             <select className="input flex-1" name={`artifact-${b.board}`} value={pick[b.mender_id] || ''}
                     onChange={(e) => set(b.mender_id, e.target.value)}>
               <option value="">leave as it is</option>
@@ -169,13 +203,15 @@ function UpdateDialog({ v, onClose, onStarted }) {
             </select>
           </div>
         ))}
+        {filled && <div className="text-[11px] text-sky-300" data-testid="filled">taken for every board: change the others if they get another one</div>}
         <p className="text-[11px] text-muted my-3">
           Each board lays its package, checks it and waits. Only when all of them run it does the vehicle keep it;
-          if one fails or stays silent, all go back.
+          if one fails or stays silent, all go back. A board that runs its package already gets nothing and counts as done.
         </p>
         {err && <div className="text-xs text-red-400 mb-2" data-testid="update-error">{err}</div>}
-        <button className="btn w-full" data-testid="update-start" disabled={busy || !name.trim() || chosen.length < 2}
-                onClick={start}>{busy ? 'opening…' : `Update ${chosen.length} boards`}</button>
+        <button className="btn w-full" data-testid="update-start" disabled={busy || !!why}
+                onClick={start}>{busy ? 'opening…' : `Update ${change.length} board${change.length === 1 ? '' : 's'}`}</button>
+        {why && <div className="text-[11px] text-muted mt-1" data-testid="update-why">{why}</div>}
       </div>
     </div>
   )

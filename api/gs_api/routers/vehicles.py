@@ -76,7 +76,8 @@ def _mender_words(m, vid: int) -> tuple[str | None, dict]:
         if which != last:
             break
         devs = deployment_device_list(m, d["id"], d.get("status"))
-        r = devs[0] if devs else {}
+        # over, and Mender lists no device: called off before the board had asked for it
+        r = devs[0] if devs else {"status": "aborted"} if d.get("status") == "finished" else {}
         rows[hit[4]] = {"deployment": d["id"], "status": r.get("status") or "pending", "outcome": _device_outcome(r),
                         "reason": r.get("reason") or [], "artifact": d.get("artifact_name")}
     return last, rows
@@ -116,8 +117,8 @@ class Start(BaseModel):
 
 @router.post("/{vid}/update", status_code=201, dependencies=[Depends(require_key)])
 def start(vid: int, req: Start) -> dict:
-    """(1) check everything, (2) UCM opens its record or says why not, (3) a Mender deployment per board; if one of
-    them cannot be made, UCM is told `back` and nothing stays."""
+    """(1) check everything, (2) UCM opens its record or says why not, (3) a Mender deployment per board that does not
+    run its release yet; if one of them cannot be made, UCM is told `back` and nothing stays."""
     from .artifacts import list_summaries, runtime_refusal
     if not _NAME_RE.match(req.name):
         raise HTTPException(status_code=422, detail="name: letters, digits, space and . _ + -, up to 41")
@@ -125,8 +126,8 @@ def start(vid: int, req: Start) -> dict:
     v = _vehicle(vid)
     if v["problem"]:
         raise HTTPException(status_code=409, detail=f"vehicle {vid}: {v['problem']}")
-    if len(req.boards) < 2:
-        raise HTTPException(status_code=422, detail="an update of one board is a rollout: pick at least two")
+    if not req.boards:
+        raise HTTPException(status_code=422, detail="no board is named")
     arts = {a["name"]: a for a in list_summaries(m)}
     inv = {d.get("id"): d for d in m.devices()}
     parts, seen = [], set()
@@ -159,8 +160,16 @@ def start(vid: int, req: Start) -> dict:
         raise HTTPException(status_code=502, detail=com_client.ucm_error(e))
     if not r["accepted"]:
         raise HTTPException(status_code=409, detail=r["reason"])
-    made = []
+    made, there = [], set()
+    try:                                  # UCM's word, not the inventory's: that one is up to half an hour old
+        c = com_client.campaign(target)
+        if (c["name"], c["try"]) == (req.name, r["try"]):
+            there = {b["board"] for b in c["boards"] if b["result"] == "good"}
+    except Exception:  # noqa: BLE001
+        pass                              # then such a board refuses the package itself, and UCM counts it as good all the same
     for p in parts:
+        if p["board"] in there:
+            continue
         name = f"vehicle-{vid}:{req.name}:{r['try']}:{p['device']}:" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         try:
             made.append({"device": p["device"], "board": p["board"], "deployment": m.create_deployment(name, p["release"], [p["id"]])})
@@ -179,7 +188,8 @@ def start(vid: int, req: Start) -> dict:
                 except Exception:  # noqa: BLE001
                     pass                  # a board without an open update refuses the package
             raise HTTPException(status_code=502, detail=f"nothing is updated: {why}{told}")
-    return {"vehicle": vid, "name": req.name, "try": r["try"], "deployments": made}
+    return {"vehicle": vid, "name": req.name, "try": r["try"], "deployments": made,
+            "there": [p["device"] for p in parts if p["board"] in there]}
 
 
 class Word(BaseModel):
@@ -208,4 +218,15 @@ def go(vid: int, req: Word) -> dict:
 @router.post("/{vid}/back", dependencies=[Depends(require_key)])
 def back(vid: int, req: Word) -> dict:
     """At any time before `go`. After it: a new update with the former release."""
-    return _say(vid, lambda t: com_client.campaign_back(t, req.name, req.try_nr, req.reason or "a person at the ground station"))
+    r = _say(vid, lambda t: com_client.campaign_back(t, req.name, req.try_nr, req.reason or "a person at the ground station"))
+    # What no board has begun is called off, or Mender would write a failure for it. A board that has begun is not
+    # disturbed: it goes back by UCM's word.
+    try:
+        m = mender_client(settings())
+        which, words = _mender_words(m, vid)
+        for w in words.values() if which == f"{req.name}:{req.try_nr}" else ():
+            if w["status"] == "pending":
+                m.abort_deployment(w["deployment"])
+    except Exception:  # noqa: BLE001
+        pass                              # the word is said; the board refuses the package
+    return r

@@ -279,7 +279,8 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
         {d.mender_id && <input type="checkbox" checked={checked} onChange={(e) => onCheck(d.mender_id, e.target.checked)} />}
       </td>
       <td className="cell font-mono text-xs" onClick={() => onSelect(d)}>{deviceLabel(d)}
-        {d.replaced && <span className="block text-[10px] text-amber-300" data-testid="replaced">an older entry: this device was set up anew</span>}</td>
+        {d.replaced && <span className="block text-[10px] text-amber-300" data-testid="replaced">an older entry: this device was set up anew</span>}
+        {d.address_of && <span className="block text-[10px] text-amber-300" data-testid="address-of">{d.address_of} has this address now</span>}</td>
       <td className="cell" onClick={() => onSelect(d)}><SourceBadge s={d.source} /></td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.role || '—'}
         {d.rig_class && <span className="block text-[10px] text-muted">{d.rig_class}</span>}
@@ -292,7 +293,9 @@ function DeviceRow({ d, groups, onSelect, reload, checked, onCheck, activeRun, o
       <td className="cell text-xs font-mono" onClick={() => onSelect(d)}>{d.base_version || <span className="text-muted">—</span>}</td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.artifact || <span className="text-muted">—</span>}</td>
       <td className="cell text-xs" onClick={() => onSelect(d)}>{d.auth_status || <span className="text-muted">—</span>}</td>
-      <td className="cell" onClick={() => onSelect(d)}><ComBadge com={d.com} /></td>
+      <td className="cell" onClick={() => onSelect(d)}>{d.vehicle?.number > 0 && d.com?.state === 'down'
+        ? <span className="text-xs text-muted" data-testid={`com-of-${d.name}`} title="com runs on the vehicle's first board and answers for this one">on the first board</span>
+        : <ComBadge com={d.com} />}</td>
       <td className="cell text-xs" onClick={(e) => { e.stopPropagation(); if (lr?.run_id) openRun(lr.run_id) }}
           title={lr?.run_id ? 'open this run' : undefined}>
         {lr ? <span className="hover:underline">{KIND_LABEL[lr.kind] || lr.kind} <RunStatus s={lr.status} /></span> : <span className="text-muted">—</span>}

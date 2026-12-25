@@ -184,7 +184,8 @@ def _ucm(target: str, call, timeout: float):
 
 
 def _board(b) -> dict:
-    return {k: getattr(b, k) for k in ("board", "device", "release", "step", "result", "reason", "campaign", "at")}
+    return {k: getattr(b, k) for k in ("board", "device", "release", "step", "result", "reason", "campaign", "at",
+                                       "runs", "former", "silent_s")}
 
 
 def _answer(r) -> dict:

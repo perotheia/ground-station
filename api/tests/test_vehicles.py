@@ -1,6 +1,8 @@
 """Several boards of one vehicle: how a board is told its place, and the update that all of them keep or none."""
 from __future__ import annotations
 
+import json
+
 import pytest
 from conftest import GS_PUBKEY, KEY, make_artifact, wait_for  # noqa: F401
 from test_app_rollouts import _roll, _second_rig
@@ -136,6 +138,17 @@ def test_start(car, mender, ucm):
     assert r.json()["try"] == 4 and [d["deployment"] for d in r.json()["deployments"]] == [d["id"] for d in made]
 
 
+def test_a_board_that_runs_it_gets_no_deployment(car, mender, ucm):
+    """A broken vehicle made whole: UCM says who is there already."""
+    c, ids = car
+    ucm.record["boards"] = [{"board": "master-0", "result": "good"}, {"board": "zonal-1", "result": ""}]
+    r = _start(c, [("car-a", A), ("car-b", A)])
+    assert r.status_code == 201 and r.json()["there"] == ["car-a"]
+    assert [d["devices"] for d in mender.created_deployments] == [[ids[1]]]
+    ucm.record["try"] = 3                 # a record of another update says nothing
+    assert _start(c, [("car-b", A)], name="one").json()["there"] == [] and len(mender.created_deployments) == 2
+
+
 def test_no_deployment_without_ucm(car, mender, ucm):
     c, _ = car
     ucm.answer = {"accepted": False, "reason": "'x' (try 3) is not over", "try": 0}
@@ -168,7 +181,7 @@ def test_refused_before_anybody_is_asked(car, mender, colony, ucm):
     _board(mender, colony, "lone-b", 1, netid=78)
     ab = [("car-a", A), ("car-b", A)]
     for code, word, boards, more in (
-            (422, "at least two", ab[:1], {}), (422, "named twice", [("car-a", A), (ids[0], A)], {}),
+            (422, "no board is named", [], {}), (422, "named twice", [("car-a", A), (ids[0], A)], {}),
             (422, "not a board of vehicle", [("car-a", A), ("van-a", A)], {}), (404, "no artifact", [("car-a", A), ("car-b", "none")], {}),
             (422, "for one board", [("car-a", A), ("car-b", "app-1.9-trixie-arm64")], {}), (422, "name:", ab, {"name": "a:b"}),
             (404, "no vehicle", ab, {"vid": 5}), (409, "number 0", ab, {"vid": 78})):
@@ -196,7 +209,7 @@ def test_status_is_ucms_record_with_menders_word_beside_it(car, mender, ucm):
 
 
 def test_go_and_back(car, ucm):
-    c, _ = car
+    c, ids = car
     said = lambda w, **b: c.post(f"/api/vehicles/4801/{w}", headers=KEY, json={"name": "spring", "try_nr": 4, **b})  # noqa: E731
     assert said("go").status_code == 200 and ucm.calls[-1][0] == "campaign_go" and ucm.calls[-1][2:] == ("spring", 4)
     assert said("back", reason="wrong day").status_code == 200 and ucm.calls[-1][2:] == ("spring", 4, "wrong day")
@@ -205,6 +218,37 @@ def test_go_and_back(car, ucm):
     assert r.status_code == 409 and "too late" in r.json()["detail"]
     for w in ("go", "back", "update"):
         assert c.post(f"/api/vehicles/4801/{w}", json={"name": "x", "try_nr": 1, "boards": []}).status_code in (401, 403)
+
+
+def test_back_calls_off_what_nobody_began(car, mender, ucm, monkeypatch):
+    c, ids = car
+    aborted = []
+    monkeypatch.setattr(mender, "abort_deployment", aborted.append, raising=False)
+    _start(c, [("car-a", A), ("car-b", A)])
+    a, b = (d["id"] for d in mender.created_deployments)
+    mender.report(a, ids[0], "installing", "")
+    say = lambda nr: c.post("/api/vehicles/4801/back", headers=KEY, json={"name": "spring", "try_nr": nr})  # noqa: E731
+    assert say(3).status_code == 200 and aborted == [], "of another try"
+    assert say(4).status_code == 200 and aborted == [b], "the one that installs goes back by itself"
+    real = mender._req
+
+    def called_off(method, url, *x, **kw):               # Mender: "finished", and no device in it
+        st, data, h = real(method, url, *x, **kw)
+        if "deployments?" in url or url.endswith("/deployments"):
+            data = json.dumps([{**d, "status": "finished"} if d["id"] == b else d for d in json.loads(data)]).encode()
+        return st, data, h
+    monkeypatch.setattr(mender, "_req", called_off)
+    s = c.get("/api/vehicles/4801/update", headers=KEY).json()["mender"]
+    assert (s["car-b"]["status"], s["car-b"]["outcome"], s["car-a"]["status"]) == ("aborted", "aborted", "installing")
+
+
+def test_whose_address_it_is_now(car, mender, colony):
+    c, ids = car
+    mender.inv[ids[1]]["updated_ts"] = "2026-12-01T00:00:00Z"
+    new = _board(mender, colony, "car-x", 2, address="100.64.0.101")
+    mender.inv[new]["updated_ts"] = "2026-12-24T00:00:00Z"
+    rows = {r["mender_id"]: r for r in c.get("/api/fleet", headers=KEY).json()}
+    assert rows[ids[1]]["address_of"] == "car-x" and rows[new]["address_of"] is None and not rows[ids[1]]["replaced"]
 
 
 def test_progress_of_another_board_is_asked_at_the_first(car, com_calls):

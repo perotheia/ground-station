@@ -1012,6 +1012,8 @@ def fleet(response: Response, com: bool = True) -> list:
         r["replaced"] = bool(r.get("own_name")) and any(
             o is not r and o.get("own_name") == r["own_name"] and str(o.get("last_seen") or "") > str(r.get("last_seen") or "")
             for o in rows)
+        r["address_of"] = next((o["name"] for o in rows if o is not r and r.get("_target") and o.get("_target") == r["_target"]
+                                and not r["replaced"] and str(o.get("last_seen") or "") > str(r.get("last_seen") or "")), None)
     targets = [r.pop("_target") for r in rows]
     if com and rows:
         with ThreadPoolExecutor(max_workers=min(8, len(rows))) as ex:
