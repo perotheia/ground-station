@@ -106,7 +106,9 @@ dc up -d --build
 #    a second fleet: fleet-new and web-cert with its name, and the own-certificate line; it is served under
 #    the name <fleet>.gs.fleet.theia, the first fleet also by the address
 #    `dc exec gs-vault vaultctl fleets` shows every fleet's state and what the owner has to do; `... log main`
-#    every signature given or refused and every deed done here
+#    every signature given or refused and every deed done here. A refusal at the page or at the API, where the
+#    signer was not asked (a person at the call that provisions), is in gs-api's log (`dc logs gs-api`); the
+#    signer's own are in the vault's log
 #    PEOPLE. The fleet owner lists each person with their own public SSH key and their roles (operator: the
 #    page and the boards' com; release: may have a release signed; service: maintenance, one day at a time).
 #    Nothing secret changes hands: the person sends their .pub file, and gets the fleet's name and its CA
