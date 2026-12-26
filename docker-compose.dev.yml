@@ -1,13 +1,15 @@
-# docker-compose.override.yml — DEV hot-reload profile (labhost-local iteration).
+# docker-compose.dev.yml — DEV hot-reload profile, for a developer's own checkout only.
 #
-# Compose auto-merges this on top of docker-compose.yml. It makes the GS source
-# on THIS box (/home/applied/repo/ground-station) the live, editable copy:
-#   - gs-api  : bind-mount gs_api/ + uvicorn --reload → save = backend reload.
+# Opt in:   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+# It is NOT named docker-compose.override.yml on purpose: Compose merges that name by itself, and a
+# station would then run gs-api from its checked-out source with --reload, so whoever can write the
+# checkout changes the running API (found on a fleet host, 26 December 2026). A station runs
+# docker-compose.yml alone.
+#   - gs-api     : bind-mount gs_api/ + uvicorn --reload → save = backend reload.
 #   - gs-web-dev : a Vite dev server (HMR) bind-mounting web/ → save = instant UI.
-#                  Use http://<labhost>:5173 while developing; gs-web (nginx:8090)
+#                  Use http://<devhost>:5173 while developing; gs-web (nginx:8090)
 #                  stays the prod-built serve. /api proxies to gs-api on the
 #                  mender network.
-# No image rebuild on edit. Remove/ignore this file to run the pure prod stack.
 
 services:
   gs-api:

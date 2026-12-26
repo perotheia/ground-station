@@ -672,7 +672,7 @@ def _published(compose: Path) -> list[tuple[str, str]]:
     return [(name, str(p)) for name, svc in (doc.get("services") or {}).items() for p in (svc.get("ports") or [])]
 
 
-@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.override.yml"])
+@pytest.mark.parametrize("compose", ["docker-compose.yml", "docker-compose.dev.yml"])
 def test_no_published_port_is_on_every_interface(compose):
     """Every published port names its host address: 127.0.0.1 written out, or a variable whose default is
     127.0.0.1. A bare "port:port" would be every interface."""
@@ -680,6 +680,16 @@ def test_no_published_port_is_on_every_interface(compose):
     assert ports, f"{compose} publishes nothing?"
     for svc, p in ports:
         assert re.match(r"^(127\.0\.0\.1|\$\{[A-Z0-9_]+:-127\.0\.0\.1\}):", p), f"{compose}: {svc} publishes {p!r}"
+
+
+def test_no_compose_file_is_merged_by_itself():
+    """Compose merges docker-compose.override.yml (and .yaml) by itself. With the dev profile under that name, a
+    station ran gs-api from its checkout with --reload. The dev profile is opt-in (-f docker-compose.dev.yml)."""
+    for name in ("docker-compose.override.yml", "docker-compose.override.yaml", "compose.override.yml",
+                 "compose.override.yaml"):
+        assert not (REPO / name).exists(), f"{name} would be merged into every station's stack"
+    dev = (REPO / "docker-compose.dev.yml").read_text()
+    assert "--reload" in dev and "-f docker-compose.dev.yml" in dev
 
 
 def test_the_hosts_door_is_loopback_written_out_and_the_peoples_door_is_tls():
