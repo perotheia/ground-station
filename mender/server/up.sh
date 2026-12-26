@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # mender/server/up.sh — stand up a LOCAL Mender server (the OTA
 # transport) from the open-source mendersoftware/mender-server repo, on a fleet
-# host (we use dalek). The harness (fleet/fleet.py) then drives it over the
+# host (we use labhost). The harness (fleet/fleet.py) then drives it over the
 # Management API: upload a theia-release artifact, deploy to a device group; the
 # rig's mender client pulls it → the theia-release / theia-swp module → theia-update.
 #
@@ -11,7 +11,7 @@
 # needs docker + ~2-3GB + network. This is the next-release server team's surface;
 # the harness proves the wire today.
 #
-# Usage (on the fleet host, e.g. dalek):
+# Usage (on the fleet host, e.g. labhost):
 #   MENDER_BIND="127.0.0.1 <VPN address>" up.sh up    # clone (if needed) + compose up -d, answering there only
 #   up.sh user <email> <file>           # create the initial admin; <file> holds the password
 #   up.sh token <email> <file> <out>    # mint a PAT into <out> (0600)

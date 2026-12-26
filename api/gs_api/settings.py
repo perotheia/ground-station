@@ -5,7 +5,7 @@ The backend reaches TWO upstreams:
   S3_*      — the MinIO distribution planes (our runtime + app vendoring catalog).
 
 All overridable by env so the same image runs in the compose (service DNS names),
-against dalek's live GW, or in CI. Defaults match ground-station/docker-compose.yml.
+against labhost's live GW, or in CI. Defaults match ground-station/docker-compose.yml.
 """
 from __future__ import annotations
 

@@ -16,7 +16,7 @@ Concept map (where this sits):
     fleet.py    (this)              → OTA: upload+deploy via Mender API [day-2, field]
     api/gs_api/routers/vehicles.py  → an update of several boards       [UCM + one deployment per board]
 
-Mender Management API (paths verified against the OSS server v4.0.1 on dalek):
+Mender Management API (paths verified against the OSS server v4.0.1 on labhost):
     POST /api/management/v1/deployments/artifacts             upload a .mender
     GET  /api/management/v1/deployments/artifacts             list artifacts
     POST /api/management/v1/deployments/deployments           create a deployment

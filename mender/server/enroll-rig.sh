@@ -4,7 +4,7 @@
 # pull theia-release OTA. Run from the controller (the dev box); reaches the rig
 # over SSH and the server over its API.
 #
-# What it does (the steps proven on rig1-central → dalek server):
+# What it does (the steps proven on rig1-central → labhost server):
 #   1. ship the server's self-signed CA to the rig + trust it
 #   2. add the cert vhost (docker.mender.io) → server IP in the rig's /etc/hosts
 #   3. write /etc/mender/mender.conf (ServerURL + the CA)
@@ -52,7 +52,7 @@ echo "[enroll] $RIG → $SERVER_HOST ($SERVER_IP) [transport=$RIG_EXEC]"
 #   SERVER_CA=/path/to/mender.crt   — a local CA file (the containerized/CI path,
 #                                     where there is no SSH host running the server)
 #   SERVER_SSH=<alias>              — ssh into the server host and cat its CA
-#                                     (the dev-box/dalek path; default).
+#                                     (the dev-box/labhost path; default).
 SERVER_SSH="${SERVER_SSH:?set SERVER_SSH to the fleet host (ssh name)}"
 ca="$(mktemp)"
 if [ -n "${SERVER_CA:-}" ] && [ -s "${SERVER_CA}" ]; then
@@ -148,7 +148,7 @@ fi
 
 # API helper: hit the server's Management API. Direct curl when we have the CA
 # locally (the CI/container path — the API is network-reachable); else proxy the
-# call through SSH on the server host (the dev-box/dalek path).
+# call through SSH on the server host (the dev-box/labhost path).
 _api() {  # METHOD PATH [DATA]
     local m="$1" p="$2" d="${3:-}"
     if [ -n "${SERVER_CA:-}" ]; then

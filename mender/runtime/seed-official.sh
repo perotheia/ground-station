@@ -7,7 +7,7 @@
 # s3://theia-runtime/<ver>/, so a rig can be provisioned from the official tag OR a
 # dev rc WITHOUT cutting a GitHub release. Dev rc's: `theia release --runtime`.
 #
-# Usage (on the GW host, e.g. dalek):
+# Usage (on the GW host, e.g. labhost):
 #   seed-official.sh <ver> <deb-dir> [s3-endpoint] [distro-tag]
 #     <ver>        e.g. 0.2.0  (→ s3://theia-runtime/<ver>/)
 #     <deb-dir>    dir holding theia-runtime_*.deb + theia-services_*.deb
