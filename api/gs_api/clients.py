@@ -34,7 +34,8 @@ Mender = fleet.Mender  # the Management API client (urllib-only)
 
 def mender_client(s: Settings):
     """A configured Mender Management API client (from fleet.py)."""
-    return Mender(s.mender_server, s.mender_token,
+    from .checks import guarded
+    return guarded(Mender)(s.mender_server, s.mender_token,
                   insecure=s.mender_insecure, flavor=s.mender_flavor)
 
 
