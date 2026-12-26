@@ -164,6 +164,22 @@ server {
         proxy_set_header X-GS-Role $gs_role;
     }
 
+    # THE STATION'S THIRD CALL: a unit's update key (its key at the update server), read from the unit, with a
+    # run it signed for that unit. The same as the second call.
+    location = /api/pki/update-key {
+        if ($request_method != POST) { return 405; }
+        include /etc/nginx/gs-ask-the-signer-station.conf;
+        client_max_body_size 32k;
+        proxy_pass http://gs-api:8080/api/pki/update-key;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-GS-Key "${GS_API_KEY}";
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Fleet $gs_fleet;
+        proxy_set_header X-GS-Caller $gs_caller;
+        proxy_set_header X-GS-Role $gs_role;
+    }
+
     # SPA fallback: any non-file route serves index.html (client-side tabs).
     location / {
         include /etc/nginx/gs-ask-the-signer.conf;

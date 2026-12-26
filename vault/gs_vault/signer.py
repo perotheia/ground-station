@@ -461,7 +461,7 @@ def board_certificate(fleet: str, text: bytes, signature_b64: str, cert_pem: str
     out = certs.issue(fleet, unit, "rig", csr_pem, days=None)
     former = (entry or {}).get("certificate_serial")
     register.enter(fleet, unit, (entry or {}).get("lifecycle") or "enrolled", key_sha256=key, serial=out["serial"],
-                   not_after=out["not_after"],
+                   not_after=out["not_after"], renewal=entry is not None,
                    run={"station": who["name"], "worker": f["worker"], "nonce": f["nonce"], "time": f["time"],
                         "key_sha256": key, "used": store.now().isoformat(timespec="seconds")})
     by = f"station {who['name']}"
@@ -472,6 +472,30 @@ def board_certificate(fleet: str, text: bytes, signature_b64: str, cert_pem: str
     if former and former != out["serial"]:
         register.strike(fleet, former, f"replaced by a station's run for the unit {unit}", by=by)
     return {**out, "station": who["name"], "worker": f["worker"], "case": "renewal" if entry else "enrolment"}
+
+
+UPDATE_KEY = "a unit's update key for a station's run"
+
+
+@_logged(UPDATE_KEY)
+def update_key(fleet: str, text: bytes, signature_b64: str, cert_pem: str, unit: str, pubkey_pem: str, **_kw) -> dict:
+    """The unit's key at the update server, entered into its register entry as a checksum, for a station's run
+    that names the unit: the station read it from the unit (over the shell, or from the unit's first start).
+    The unit is in this fleet's register and active already (its board certificate made the entry). Only
+    with this key is the unit told to the update server (preauthorize) or accepted there."""
+    who, f = a_run(fleet, text, signature_b64, cert_pem)
+    if not isinstance(unit, str) or not store.good_unit_name(unit):
+        raise Refused("device_id: the unit's name", 422)
+    if unit not in f["units"]:
+        raise Refused(f"the unit {unit!r} is not named in this run")
+    key = certs.key_checksum(certs.load_public_key(pubkey_pem))
+    entry, now = register.enter_update_key(fleet, unit, key, {
+        "station": who["name"], "worker": f["worker"], "nonce": f["nonce"], "time": f["time"],
+        "used": store.now().isoformat(timespec="seconds")})
+    if now:
+        store.log(fleet, UPDATE_KEY, f"station {who['name']}", True, device_id=unit, update_key_sha256=key,
+                  worker=f["worker"], run=hashlib.sha256(f["nonce"].encode()).hexdigest()[:16])
+    return {"unit": unit, "fleet": fleet, "update_key_sha256": key, "entered": now, "station": who["name"]}
 
 
 FOLLOWED_PURPOSE = "unit-followed"

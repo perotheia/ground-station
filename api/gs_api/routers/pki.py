@@ -96,17 +96,45 @@ def board_certificate(req: BoardRequest, x_gs_door: str = Header(default="")) ->
     The certificate that opened the door must be the one that signed the run, and of the block's fleet. While
     its hour lasts a run is as good as the station's word, so this place is not opened to whoever holds a
     person's certificate: a person by the page is refused here, whatever run they carry."""
-    run = stationrun.unpack(req.run)
+    run, fleet = _stations_run(req.run, x_gs_door, "a board's certificate")
+    return vault_client.ask("POST", "/v1/board-certificate", {**run, "device_id": req.device_id, "csr_pem": req.csr_pem},
+                            in_fleet=fleet)
+
+
+def _stations_run(word: str, x_gs_door: str, what: str) -> tuple[dict, str | None]:
+    """The run as it travels, unpacked, and the fleet of the page's block (None at the host's door). By the page
+    only a STATION with its own certificate: the one that signed the run, of the block's fleet (the signer
+    compares the fleet)."""
+    run = stationrun.unpack(word)
     c = fleetbind.CALLER.get()
     if x_gs_door or c is not None:
         if c is None or c.role != "station":
-            raise HTTPException(status_code=403, detail="by the page a board's certificate is asked by a station "
-                                "with its own certificate, never with a person's")
+            raise HTTPException(status_code=403, detail=f"by the page {what} is asked by a station with its own "
+                                "certificate, never with a person's")
         if _subject_cn(run["cert_pem"]) != c.name:
             raise HTTPException(status_code=403, detail="this run was signed by another station than the one "
                                 "whose certificate opened the door")
-    return vault_client.ask("POST", "/v1/board-certificate", {**run, "device_id": req.device_id, "csr_pem": req.csr_pem},
-                            in_fleet=c.fleet if c else None)
+    return run, c.fleet if c else None
+
+
+class UpdateKeyRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    device_id: str
+    pubkey_pem: str         # the unit's update key, its public half, as the station read it from the unit
+    run: str = ""           # the station's signed run that names the unit (gs_api/stationrun.py)
+
+
+@router.post("/update-key")
+def update_key(req: UpdateKeyRequest, x_gs_door: str = Header(default="")) -> dict:
+    """A unit's update key (its key at the update server), entered into its register entry for a station's run
+    that names it (vault: signer.update_key): the station read it from the unit, over the shell or at the
+    unit's first start. Only with this key is the unit preauthorized or accepted at the update server
+    (fleetbind.update_key_is). Entered once: another key for a known unit comes only with its renewal.
+    At the host's door (colony's play, the station itself), or by the page for a station with its own
+    certificate, as a board's certificate is."""
+    run, fleet = _stations_run(req.run, x_gs_door, "a unit's update key")
+    return vault_client.ask("POST", "/v1/update-key", {**run, "device_id": req.device_id, "pubkey_pem": req.pubkey_pem},
+                            in_fleet=fleet)
 
 
 def _subject_cn(cert_pem: str) -> str:

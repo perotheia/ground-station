@@ -455,8 +455,8 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/pki/board-certificate", "= /api/rigs",
-                               "= /vault/person-certificate", "= /vault/release-signature"]
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/pki/board-certificate",
+                               "= /api/pki/update-key", "= /api/rigs", "= /vault/person-certificate", "= /vault/release-signature"]
     assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
     station = serving.pop("= /_who_station")
     assert "internal;" in station and re.findall(r"proxy_pass\s+(\S+);", station) == ["http://gs-vault:8080/v1/check?roles=operator,station"]
@@ -464,7 +464,8 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     # common one with that question and nothing else changed
     rigs = serving.pop("= /api/rigs")
     board = serving.pop("= /api/pki/board-certificate")                 # its second call: a unit's certificate for a pack
-    for loc, path in ((rigs, "/api/rigs"), (board, "/api/pki/board-certificate")):
+    ukey = serving.pop("= /api/pki/update-key")                         # its third: the unit's update key
+    for loc, path in ((rigs, "/api/rigs"), (board, "/api/pki/board-certificate"), (ukey, "/api/pki/update-key")):
         assert "if ($request_method != POST) { return 405; }" in loc and "include /etc/nginx/gs-ask-the-signer-station.conf;" in loc
         assert "gs-ask-the-signer.conf" not in loc and re.findall(r"proxy_pass\s+(\S+);", loc) == [f"http://gs-api:8080{path}"]
         for header in ("X-GS-Door \"page\"", "X-GS-Fleet $gs_fleet", "X-GS-Caller $gs_caller", "X-GS-Role $gs_role"):
@@ -790,6 +791,15 @@ def test_a_stations_certificate_opens_the_call_that_provisions_and_nothing_else(
     assert status == 200 and json.loads(body)["role"] == "operator", body     # the API refuses a person there (test_pki.py)
     status, body = _send(door, "POST", "/api/pki/board-certificate", {}, who=station, sni="another-fleet.gs.fleet.theia")
     assert status == 403 and '"key"' not in body, body
+    # its third call: a unit's update key, the same way and no wider
+    status, body = _send(door, "POST", "/api/pki/update-key", {"device_id": "u-1", "pubkey_pem": "x", "run": "x"},
+                         who=station, headers={"X-GS-Role": "operator", "X-GS-Caller": "someone"})
+    got = json.loads(body)
+    assert status == 200 and (got["role"], got["caller"], got["uri"]) == ("station", "station-01", "/api/pki/update-key"), body
+    assert _send(door, "GET", "/api/pki/update-key", who=station)[0] == 405
+    for who in (None, door["ours"]["rig"], door["ours"]["gs"], door["theirs"]["station"]):
+        status, body = _send(door, "POST", "/api/pki/update-key", {}, who=who)
+        assert status == 403 and '"key"' not in body, body
 
 
 def test_the_station_tool_provisions_through_the_real_door(door, tmp_path, monkeypatch):

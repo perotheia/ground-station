@@ -449,7 +449,10 @@ def _after_provision(col, rec: dict, f: dict) -> None:
     cls, _skips = _rig_class(col, rec)
     m = _mender()
     key = runlog.pubkey_field(rec.get("mender_pubkey")) or runlog.mender_pubkey(_log(col, rec))
+    entered = _enter_update_key(rig, key, f.pop("run", ""))
     ok, dev_id, why = auto_accept(m, rig, key)
+    if not ok and entered:
+        why = f"{why} ({entered})"
     f["accepted"] = ok
     if not ok:
         f["note"] = why
@@ -553,12 +556,32 @@ def _run_follower(run_id: str) -> None:
         f["active"] = False
 
 
-def _start_follower(run_id: str, rig: str, kind: str, vpn_minted: bool = False) -> None:
+def _enter_update_key(rig: str, key: str | None, run: str) -> str:
+    """The key the play read from the board over ssh is the board's update key: it is entered into the register
+    with the station's run of this provision (vault: signer.update_key), and only then can the update server
+    accept the board (fleetbind.update_key_is). Returns why it was not entered ("" when it was, or was there)."""
+    if not key:
+        return ""                                  # auto_accept says why: no key reported
+    if not run:
+        return ("the station's run of this provision is no longer in hand (the ground station was restarted): "
+                "enter the board's update key with a new run (POST /api/pki/update-key)")
+    from .. import stationrun, vault_client
+    try:
+        vault_client.ask("POST", "/v1/update-key", {**stationrun.unpack(run), "device_id": rig, "pubkey_pem": key})
+    except HTTPException as e:
+        log.warning("%s: its update key was not entered: %s", rig, e.detail)
+        return f"its update key was not entered: {e.detail}"
+    return ""
+
+
+def _start_follower(run_id: str, rig: str, kind: str, vpn_minted: bool = False, run: str = "") -> None:
+    """`run`: the station's run of a provision, kept in this process's memory only (never in the journal or a
+    log), to enter the board's update key with it once the play has read the key (_enter_update_key)."""
     with _lock:
         if run_id in _follow:
             return
         _follow[run_id] = {"rig": rig, "kind": kind, "active": True, "phase": "play", "accepted": None,
-                           "vpn_minted": vpn_minted, "gen": _gen[0]}
+                           "vpn_minted": vpn_minted, "gen": _gen[0], "run": run}
     threading.Thread(target=_run_follower, args=(run_id,), daemon=True, name=f"follow-{run_id[:8]}").start()
 
 
@@ -742,7 +765,7 @@ def add_rig(req: AddRig):
             if isinstance(e, colony_mod.ColonyError) and e.status == 409:
                 return _colony_409(name, e)
             raise _colony_failed("provision", name, e)
-        _start_follower(dep["id"], name, "provision", vpn_minted="vpn_authkey" in secrets)
+        _start_follower(dep["id"], name, "provision", vpn_minted="vpn_authkey" in secrets, run=req.run)
         return {"run_id": dep["id"], "rig": name, "kind": "provision", "vpn": vpn_note}
     finally:
         with _lock:

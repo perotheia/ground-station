@@ -40,18 +40,43 @@ def active(fleet: str, unit: str) -> None:
 
 
 def enter(fleet: str, unit: str, lifecycle: str, *, key_sha256: str, serial: str, not_after: str,
-          run: dict | None = None) -> dict:
+          run: dict | None = None, renewal: bool = False) -> dict:
     """A board got a certificate of this fleet: its entry is made, or its key and certificate are written
-    anew. A revoked unit and a unit of another fleet get nothing; the caller asks `may_enter` first."""
+    anew. A revoked unit and a unit of another fleet get nothing; the caller asks `may_enter` first.
+    The unit's UPDATE key (its key at the update server, `public_keys.update`) stays, but for a RENEWAL: a
+    renewed unit's update key is entered again by a station's run (`enter_update_key`). That is the one way
+    a known unit's update key changes (P12); the update server is never the place where it changes."""
     old = store.unit(fleet, unit) or {}
-    entry = {"unit": unit, "fleet": fleet, "public_keys": {"certificate": key_sha256},
+    keys = {"certificate": key_sha256}
+    if not renewal and (old.get("public_keys") or {}).get("update"):
+        keys["update"] = old["public_keys"]["update"]
+    entry = {"unit": unit, "fleet": fleet, "public_keys": keys,
              "certificate_serial": serial, "certificate_not_after": not_after,
              "vehicle": old.get("vehicle"), "lifecycle": lifecycle, "state": "active",
              "since": old.get("since") or store.now().isoformat(timespec="seconds")}
     if run or old.get("run"):
         entry["run"] = run or old["run"]       # the station's run that gave this certificate: station, worker, use
+    if "update" in keys and old.get("update_key_run"):
+        entry["update_key_run"] = old["update_key_run"]
     store.write_unit(fleet, entry)
     return entry
+
+
+def enter_update_key(fleet: str, unit: str, key_sha256: str, run: dict) -> tuple[dict, bool]:
+    """The unit's update key, as a station's run brought it: entered once. The same key again changes
+    nothing; another key for a unit that has one is refused (a renewal drops it first). (entry, entered now)"""
+    active(fleet, unit)
+    entry = store.unit(fleet, unit)
+    had = (entry.get("public_keys") or {}).get("update")
+    if had == key_sha256:
+        return entry, False
+    if had:
+        raise Refused(f"the unit {unit!r} has an update key already, another one: a known unit's update key changes "
+                      "only by its renewal at a station (a new board certificate for a new run), never by the update "
+                      "server", 409)
+    entry = {**entry, "public_keys": {**(entry.get("public_keys") or {}), "update": key_sha256}, "update_key_run": run}
+    store.write_unit(fleet, entry)
+    return entry, True
 
 
 def may_enter(fleet: str, unit: str) -> None:

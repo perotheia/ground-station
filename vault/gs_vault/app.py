@@ -165,12 +165,21 @@ class Run(BaseModel):
     cert_pem: str = Field(max_length=8192)                   # the station's certificate
     device_id: str = Field(default="", max_length=64)        # the unit
     csr_pem: str = Field(default="", max_length=8192)        # the board's request, made on the board
+    pubkey_pem: str = Field(default="", max_length=8192)     # the unit's update key (its public half)
 
 
 def _run_fleet(req: Run, named: str) -> str:
     """The fleet of a run is the one its text names. By the page the block names its own fleet as well, and
     a run for another fleet is refused (signed_text compares)."""
     return _fleet(named) if named else signer.run_fleet(req.text.encode())
+
+
+@app.post("/v1/update-key")
+def update_key(req: Run, x_gs_fleet: str = Header(default="")) -> dict:
+    """A unit's update key for a station's run that names it (signer.update_key): entered once into the
+    register, as a checksum. Its board certificate made the entry first."""
+    return signer.update_key(_run_fleet(req, x_gs_fleet), req.text.encode(), req.signature, req.cert_pem,
+                             req.device_id, req.pubkey_pem)
 
 
 @app.post("/v1/provision-run")

@@ -25,6 +25,7 @@ when the vault has no fleet, there is no register to ask and no page to come thr
 from __future__ import annotations
 
 import functools
+import hashlib
 import json
 import threading
 from contextvars import ContextVar
@@ -48,7 +49,7 @@ class Caller:
 # from the ground station, provisioned by colony's play (POST /api/rigs); and a unit's certificate for a pack
 # that the station prepares itself (POST /api/pki/board-certificate, the security model's P6).
 PAGE_ROLES = ("operator", "station")
-STATIONS_CALLS = (("POST", "/api/rigs"), ("POST", "/api/pki/board-certificate"))
+STATIONS_CALLS = (("POST", "/api/rigs"), ("POST", "/api/pki/board-certificate"), ("POST", "/api/pki/update-key"))
 
 
 # The person a request came for, by the page. None: the host's door (the fleet owner's tools, colony's play)
@@ -56,6 +57,10 @@ STATIONS_CALLS = (("POST", "/api/rigs"), ("POST", "/api/pki/board-certificate"))
 CALLER: ContextVar[Caller | None] = ContextVar("gs_caller", default=None)
 NOT_YOURS = "not a unit of your fleet"
 NOT_SERVED = "in no fleet's register: the ground station does not serve it"
+NO_UPDATE_KEY = ("the register holds no update key for it: a station's run enters the unit's key first "
+                 "(POST /api/pki/update-key); until then the update server is told nothing of it and accepts nothing")
+NOT_ITS_KEY = ("this key is not the unit's update key in the register: nothing is accepted, and a pending key stays "
+               "pending for a person to look at (a known unit's key changes only by its renewal at a station)")
 STATION = ("this is kept once for the whole station (the catalog, a plan, a pin): a person of the station's first "
            "fleet changes it, or the fleet owner at the host")
 
@@ -94,9 +99,9 @@ async def who(request: Request) -> None:
         if role not in PAGE_ROLES:
             raise Refused("the page did not say with which role this call comes (operator, or a station)")
         if role == "station" and (request.method, request.url.path.rstrip("/")) not in STATIONS_CALLS:
-            raise Refused("a station's certificate opens the two calls that provision a board (POST /api/rigs, "
-                          "and POST /api/pki/board-certificate for a pack it prepares); everything else of the page "
-                          "is for a person's")
+            raise Refused("a station's certificate opens the calls that provision a board (POST /api/rigs; for a "
+                          "pack it prepares POST /api/pki/board-certificate and POST /api/pki/update-key); everything "
+                          "else of the page is for a person's")
         CALLER.set(Caller(fleet, request.headers.get("x-gs-caller", ""), role))
     else:
         CALLER.set(None)
@@ -162,6 +167,23 @@ def check(units, *, serve: bool, new_ok: bool = False) -> None:
             bad[name] = "revoked: the ground station serves it nothing"
     if bad:
         raise _noted(Refused(bad))
+
+
+def update_key_is(unit: str | None, pubkey_pem: str | None) -> None:
+    """Refuses (403) unless this public key is the unit's update key that a station's run entered into the
+    register. The update server is told of a unit (preauthorize) and accepts one only with that key: whoever
+    learns a unit's id and offers their own key gets nothing (revisor's ruling (b), the nuc test of 26 Dec)."""
+    reg = register()
+    if reg is None:
+        return                                         # (a vault without fleets: see check(), before the move)
+    name = unit or "(a device without a name)"
+    want = ((reg["units"].get(unit) or {}).get("public_keys") or {}).get("update") if unit else None
+    if not want:
+        raise _noted(Refused({name: NO_UPDATE_KEY}))
+    from .runlog import key_der
+    der = key_der(pubkey_pem)
+    if der is None or hashlib.sha256(der).hexdigest() != want:
+        raise _noted(Refused({name: NOT_ITS_KEY}))
 
 
 def station() -> None:
@@ -346,23 +368,39 @@ def bound_mender(cls):
             check(self._units(list(devices)), serve=True)
             return super().create_deployment(name, artifact_name, devices, *a, **k)
 
+        def _key_of_set(self, device_id, auth_set_id) -> str | None:
+            """The public key of one auth set, as the update server holds it."""
+            for d in super().auth_devices():
+                if d.get("id") == device_id:
+                    for s in d.get("auth_sets") or []:
+                        if s.get("id") == auth_set_id:
+                            return s.get("pubkey")
+            return None
+
         @_bound
-        def accept_device(self, device_id, *a, **k):
-            check(self._units([device_id]), serve=True)
-            return super().accept_device(device_id, *a, **k)
+        def accept_device(self, device_id, auth_set_id, *a, **k):
+            [unit] = self._units([device_id])
+            check([unit], serve=True)
+            update_key_is(unit, self._key_of_set(device_id, auth_set_id))
+            return super().accept_device(device_id, auth_set_id, *a, **k)
 
         @_bound
         def set_auth_status(self, device_id, auth_set_id, status, *a, **k):
-            check(self._units([device_id]), serve=status != "rejected")
+            [unit] = self._units([device_id])
+            check([unit], serve=status != "rejected")
+            if status != "rejected":                   # to accept (or preauthorize) a set is to take its key
+                update_key_is(unit, self._key_of_set(device_id, auth_set_id))
             return super().set_auth_status(device_id, auth_set_id, status, *a, **k)
 
         @_bound
-        def preauthorize(self, identity_data, *a, **k):
+        def preauthorize(self, identity_data, pubkey=None, *a, **k):
             # The register first, then the update server: a unit is told to Mender only once it is in a
-            # register and active (its board certificate entered it). Not at the host's door either: a unit
-            # that no station's run brought in is not one of the fleet's, whoever knows its key.
-            check([(identity_data or {}).get("device_id")], serve=True)
-            return super().preauthorize(identity_data, *a, **k)
+            # register and active (its board certificate entered it), and only with the update key that a
+            # station's run entered for it: the caller's key passes only when it is that one.
+            unit = (identity_data or {}).get("device_id")
+            check([unit], serve=True)
+            update_key_is(unit, pubkey)
+            return super().preauthorize(identity_data, pubkey, *a, **k)
 
         # note
         @_bound

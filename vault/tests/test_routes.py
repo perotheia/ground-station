@@ -23,7 +23,7 @@ def test_the_routes_are_these_and_no_deed_of_the_host_is_among_them(http):
     assert routes == [("/healthz", ["GET"]), ("/v1/board-certificate", ["POST"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
                       ("/v1/issued", ["GET"]), ("/v1/person-certificate", ["POST"]), ("/v1/provision-run", ["POST"]),
                       ("/v1/release-key", ["GET"]), ("/v1/release-signature", ["POST"]), ("/v1/renew", ["POST"]),
-                      ("/v1/unit-followed", ["POST"]), ("/v1/units", ["GET"])]
+                      ("/v1/unit-followed", ["POST"]), ("/v1/units", ["GET"]), ("/v1/update-key", ["POST"])]
     for path in ("/v1/fleet-new", "/v1/fleets/a", "/v1/cert", "/v1/web-cert", "/v1/move-in", "/v1/people", "/v1/log",
                  "/v1/person-add", "/v1/person-roles", "/v1/person-remove", "/v1/people/ada", "/v1/unit-revoke",
                  "/v1/unit-restore", "/v1/strike", "/v1/units", "/v1/units/rig-1"):

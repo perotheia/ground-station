@@ -227,3 +227,79 @@ def test_the_log_and_the_register_are_the_vaults_users_alone(fleets, vault):
     old = (vault / "a" / "log").read_bytes()
     store.log("a", "a unit is revoked", "at the host", True)
     assert (vault / "a" / "log").read_bytes().startswith(old)
+
+
+# ── the unit's update key (revisor's ruling (b), after the nuc test of 26 December) ────────────────────────────
+
+def _pub(key=None) -> str:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    key = key or ec.generate_private_key(ec.SECP256R1())
+    return key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+
+
+def _update_key(fleet: str, unit: str, pem: str, run: dict | None = None, station=None) -> dict:
+    from conftest import a_run, a_station
+    station = station or a_station(fleet, "station-of-the-test")
+    return signer.update_key(fleet, unit=unit, pubkey_pem=pem, **(run or a_run(fleet, station, [unit])))
+
+
+def test_a_stations_run_enters_a_units_update_key_once(fleets):
+    from conftest import a_run, a_station
+    import hashlib
+    from cryptography.hazmat.primitives import serialization
+    board("a", "rig-1")
+    pem = _pub()
+    out = _update_key("a", "rig-1", pem)
+    der = serialization.load_pem_public_key(pem.encode()).public_bytes(serialization.Encoding.DER,
+                                                                       serialization.PublicFormat.SubjectPublicKeyInfo)
+    assert out["entered"] and out["update_key_sha256"] == hashlib.sha256(der).hexdigest()
+    e = store.unit("a", "rig-1")
+    assert e["public_keys"]["update"] == out["update_key_sha256"] and e["update_key_run"]["station"] == "station-of-the-test"
+    assert _update_key("a", "rig-1", pem)["entered"] is False                      # the same key: nothing changes
+    with pytest.raises(Refused, match="changes only by its renewal"):               # another key: refused
+        _update_key("a", "rig-1", _pub())
+    assert store.unit("a", "rig-1")["public_keys"]["update"] == out["update_key_sha256"]
+    # a new certificate that is not a renewal keeps it: there is none at a station (a known unit renews), so the
+    # entry's rewrite by enter() without renewal is checked directly
+    register.enter("a", "rig-1", "enrolled", key_sha256="1" * 64, serial="2", not_after="9999-12-31T23:59:59+00:00")
+    assert store.unit("a", "rig-1")["public_keys"]["update"] == out["update_key_sha256"]
+    # a RENEWAL at a station drops it, and then a new key is entered by a run (P12)
+    board("a", "rig-1")
+    assert "update" not in store.unit("a", "rig-1")["public_keys"]
+    assert _update_key("a", "rig-1", _pub())["entered"]
+    # the register still shows checksums only
+    with TestClient(app) as http:
+        assert "BEGIN PUBLIC KEY" not in http.get("/v1/units", params={"fleet": "a"}).text
+
+
+def test_an_update_key_is_entered_only_for_a_unit_of_the_register_named_in_a_good_run(fleets, tmp_path):
+    from conftest import a_run, a_station
+    board("a", "rig-1")
+    board("a", "rig-2")
+    st = a_station("a", "station-of-the-test")
+    for why, call in (
+            ("not named in this run", lambda: _update_key("a", "rig-1", _pub(), run=a_run("a", st, ["rig-2"]))),
+            ("not a unit in the register", lambda: _update_key("a", "rig-9", _pub())),
+            ("revoked", lambda: (register.revoke("a", "rig-2"), _update_key("a", "rig-2", _pub()))),
+            ("signature", lambda: _update_key("a", "rig-1", _pub(), run={**a_run("a", st, ["rig-1"]),
+                                                                           "signature_b64": a_run("a", st, ["rig-1"])["signature_b64"]})),
+            ("not a PEM public key", lambda: _update_key("a", "rig-1", "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----\n")),
+    ):
+        with pytest.raises(Refused, match=why):
+            call()
+    # a run of another fleet's station, for a unit of a
+    with pytest.raises(Refused):
+        _update_key("a", "rig-1", _pub(), run=a_run("a", a_station("b", "station-of-b"), ["rig-1"]))
+    # a weak key
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    with pytest.raises(Refused, match="RSA key below 3072"):
+        _update_key("a", "rig-1", _pub(rsa.generate_private_key(public_exponent=65537, key_size=2048)))
+    assert "update" not in store.unit("a", "rig-1")["public_keys"]
+    assert _update_key("a", "rig-1", _pub())["entered"]                           # control: a good run and key
+    with TestClient(app) as http:                                                  # and by the vault's route
+        from conftest import a_run as ar
+        r = ar("a", st, ["rig-1"])
+        got = http.post("/v1/update-key", json={"text": r["text"].decode(), "signature": r["signature_b64"],
+                                                "cert_pem": r["cert_pem"], "device_id": "rig-1", "pubkey_pem": _pub()})
+        assert got.status_code == 409 and "changes only by its renewal" in got.json()["detail"], got.text

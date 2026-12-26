@@ -33,8 +33,28 @@ def register(tmp_path, monkeypatch):
     from gs_vault import register as reg
     for unit, fleet in UNITS.items():
         reg.enter(fleet, unit, "enrolled", key_sha256="0" * 64, serial="1", not_after="2027-01-01T00:00:00+00:00")
+        reg.enter_update_key(fleet, unit, _key_sum(unit), {"station": "station-of-the-test"})   # as a station's run does
     reg.revoke(MAIN, "car-gone")
     return reg
+
+
+_KEYS: dict[str, str] = {}
+
+
+def update_pem(unit: str) -> str:
+    """Each unit's update key (its public half, as the update server holds it), the same through a test run."""
+    if unit not in _KEYS:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        _KEYS[unit] = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
+    return _KEYS[unit]
+
+
+def _key_sum(unit: str) -> str:
+    import hashlib
+    from gs_api.runlog import key_der
+    return hashlib.sha256(key_der(update_pem(unit))).hexdigest()
 
 
 @contextlib.contextmanager
@@ -63,7 +83,8 @@ class Server:
         self.sent: list[tuple[str, str]] = []
         names = [*UNITS, STRAY]
         self.auth = [{"id": _id(u), "identity_data": {"device_id": u}, "status": "accepted",
-                      "auth_sets": [{"id": f"set-{u}", "status": "accepted", "identity_data": {"device_id": u}}]} for u in names]
+                      "auth_sets": [{"id": f"set-{u}", "status": "accepted", "identity_data": {"device_id": u},
+                                     "pubkey": update_pem(u)}]} for u in names]
         self.auth.append({"id": "id-mac-only", "identity_data": {"mac": "02:00:00:00:00:01"}, "status": "accepted", "auth_sets": []})
         self.deps = {f"dep-{u}": [_id(u)] for u in names}
 
@@ -182,8 +203,8 @@ def server(register):
 
 SERVE = {"create_deployment": lambda m, i: m.create_deployment("n", "artifact", [i]),
          "create_deployment with one of mine beside it": lambda m, i: m.create_deployment("n", "artifact", [_id("car-b1"), i, _id("car-a1")]),
-         "accept_device": lambda m, i: m.accept_device(i, "s"),
-         "set_auth_status accepted": lambda m, i: m.set_auth_status(i, "s", "accepted")}
+         "accept_device": lambda m, i: m.accept_device(i, "set-" + i.removeprefix("id-")),
+         "set_auth_status accepted": lambda m, i: m.set_auth_status(i, "set-" + i.removeprefix("id-"), "accepted")}
 NOTE = {"abort_deployment": lambda m, i: m.abort_deployment("dep-" + i.removeprefix("id-")),
         "set_auth_status rejected": lambda m, i: m.set_auth_status(i, "s", "rejected"),
         "decommission_device": lambda m, i: m.decommission_device(i),
@@ -240,7 +261,8 @@ def test_the_update_server_is_told_a_unit_only_once_it_is_in_a_register(server):
             server.sent.clear()
             with person(fleet):
                 try:
-                    server.preauthorize({"device_id": unit} if unit else {"mac": "02:00:00:00:00:09"}, "PUBKEY")
+                    server.preauthorize({"device_id": unit} if unit else {"mac": "02:00:00:00:00:09"},
+                                        update_pem(unit or "car-new"))
                     went = True
                 except fleetbind.Refused:
                     went = False
@@ -700,7 +722,7 @@ def test_a_stations_certificate_opens_the_calls_that_provision_and_nothing_else(
         r = c.request(method, path, headers=as_station, json={} if method != "GET" else None)
         assert r.status_code in (403, 405), (method, path, r.text)
         if r.status_code == 403:
-            assert "opens the two calls" in r.json()["detail"], (method, path, r.text)
+            assert "opens the calls that provision" in r.json()["detail"], (method, path, r.text)
     body = {"name": "car-b2", "address": "192.0.2.52", "user": "root", "role": "master"}
     with person(None):
         before = len(colony.created)

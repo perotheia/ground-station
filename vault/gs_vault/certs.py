@@ -217,6 +217,38 @@ def load_request(csr_pem: str, name: str) -> x509.CertificateSigningRequest:
     return csr
 
 
+def load_public_key(pem: str, what: str = "pubkey_pem"):
+    """A unit's public key (a PEM SubjectPublicKeyInfo, as the unit's update key is), checked as a request's
+    key is: EC on a curve said by its name, 256 bits and more, or RSA of 3072 bits and more."""
+    from cryptography.hazmat.primitives.serialization import load_pem_public_key
+    try:
+        pub = load_pem_public_key(pem.encode())
+        der = pem_body_der(pem)
+    except Exception:  # noqa: BLE001
+        raise Refused(f"{what}: not a PEM public key", 422) from None
+    if isinstance(pub, ec.EllipticCurvePublicKey):
+        # The library writes a key's curve by its name: a key whose own bytes differ said it in numbers.
+        if der != pub.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo):
+            raise Refused(f"{what}: the key must say its curve by its name (an object identifier), not in numbers", 422)
+        if pub.curve.key_size < 256:
+            raise Refused(f"{what}: EC key below 256 bits", 422)
+    elif isinstance(pub, rsa.RSAPublicKey):
+        if pub.key_size < 3072:
+            raise Refused(f"{what}: RSA key below 3072 bits", 422)
+    else:
+        raise Refused(f"{what}: EC P-256+ or RSA 3072+ keys only", 422)
+    return pub
+
+
+def pem_body_der(pem: str) -> bytes:
+    """The DER inside one PEM block, as written (nothing re-encoded)."""
+    import base64
+    lines = [ln.strip() for ln in pem.strip().splitlines() if ln.strip()]
+    if len(lines) < 3 or not lines[0].startswith("-----BEGIN ") or not lines[-1].startswith("-----END "):
+        raise ValueError("not one PEM block")
+    return base64.b64decode("".join(lines[1:-1]), validate=True)
+
+
 def _der(b: bytes, i: int) -> tuple[int, int, int]:
     """One DER element at `i`: its tag, where its content starts, where it ends."""
     tag, n, j = b[i], b[i + 1], i + 2
