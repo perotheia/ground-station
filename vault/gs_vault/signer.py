@@ -31,6 +31,7 @@ NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 HOST_ROLES = ("gs", "station")
 OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
 OLD_RELEASE_KEY, OLD_RELEASE_PUB = "artifact-signing-key.pem", "artifact-verify-key.pem"
+OLD_ISSUED = "issued.jsonl"            # the signer from before wrote a line per certificate here (public things)
 MOVED_NOTE = "MOVED-TO-THE-SECURITY-VAULT.txt"
 TWO_PLACES = "this fleet's keys are in two places: finish the move (vaultctl move-in FLEET --finish)"
 
@@ -94,9 +95,13 @@ def check_certificate(fleet: str, cert_pem: str) -> tuple[x509.Certificate, dict
     return cert, {"fleet": fleet, "name": name, "role": role, "serial": certs.serial_hex(cert)}
 
 
-def check(fleet: str, cert_pem: str) -> dict:
-    """For the page, at every call it lets through: fleet, name and role of the caller's certificate."""
-    return check_certificate(fleet, cert_pem)[1]
+def check(fleet: str, cert_pem: str, roles: tuple[str, ...] = ()) -> dict:
+    """For the page, before every call it lets through: fleet, name and role that the caller's certificate
+    proves. `roles`: the roles this place of the page is for; another role is refused here."""
+    who = check_certificate(fleet, cert_pem)[1]
+    if roles and who["role"] not in roles:
+        raise Refused(f"this place is for the role(s) {', '.join(roles)}; the certificate's role is {who['role']!r}")
+    return who
 
 
 def _proved_by_certificate(fleet: str, purpose: str, text: bytes, signature_b64: str, cert_pem: str,
@@ -143,7 +148,8 @@ def renew(fleet: str, text: bytes, signature_b64: str, cert_pem: str, **_kw) -> 
         raise Refused("csr_pem: the certificate request, in the signed text", 422)
     out = certs.issue(fleet, who["name"], who["role"], csr, days=SERVICE_DAYS)
     store.log(fleet, "renew a service's or a station's own certificate", f"{who['role']} {who['name']}", True,
-              serial=out["serial"], former=who["serial"], not_after=out["not_after"])
+              device_id=who["name"], role=who["role"], serial=out["serial"], former=who["serial"],
+              not_before=out["not_before"], not_after=out["not_after"])
     return out
 
 
@@ -169,13 +175,17 @@ def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", c
     out = certs.issue(fleet, name, role, csr_pem, days=days)
     store.log(fleet, "a certificate on the API's word (until sec/G4 and sec/G4a)",
               f"{role} {name}" + (f", by the page as {caller}" if door else ", at the host's door"), True,
-              serial=out["serial"], not_after=out["not_after"])
+              device_id=name, role=role, serial=out["serial"], not_before=out["not_before"],
+              not_after=out["not_after"])
     return out
 
 
 def issued(fleet: str, last: int = 500) -> list[dict]:
     """The certificates this fleet's CA gave, newest last (from the log)."""
-    return [r for r in store.log_lines(fleet, 100000) if r.get("result") == "given" and r.get("serial")][-last:]
+    before = store.fleet_dir(fleet) / "issued-before.jsonl"        # a moved-in station's list from before
+    rows = [json.loads(x) for x in before.read_text().splitlines() if x.strip()] if before.exists() else []
+    rows += [r for r in store.log_lines(fleet, 100000) if r.get("result") == "given" and r.get("serial")]
+    return rows[-last:]
 
 
 def fleet_state(fleet: str) -> dict:
@@ -255,20 +265,27 @@ def host_cert(fleet: str, name: str, role: str, csr_pem: str) -> dict:
     if role not in HOST_ROLES:
         raise Refused(f"at the host: the roles {HOST_ROLES}; a unit or a person asks the signer by a request", 422)
     if certs.reserved_name(name) and not (role == "gs" and name.lower() == certs.GS_NAME):
-        store.log(fleet, what, AT_THE_HOST, False, "a name of a server of the ground station", name=name)
+        store.log(fleet, what, AT_THE_HOST, False, "a name of a server of the ground station", device_id=name)
         raise Refused(f"{name!r} is a name of a server of the ground station: not a caller's; the page's "
                       "certificate is made by web-cert")
     out = certs.issue(fleet, name, role, csr_pem, days=SERVICE_DAYS)
-    store.log(fleet, what, AT_THE_HOST, True, name=name, serial=out["serial"], not_after=out["not_after"])
+    store.log(fleet, what, AT_THE_HOST, True, device_id=name, role=role, serial=out["serial"],
+              not_before=out["not_before"], not_after=out["not_after"])
     _own(store.fleet_dir(fleet) / "log")
     return out
 
 
 def web_cert(fleet: str, names: list[str], ips: list[str], out_dir: Path) -> Path:
     """The page's own key and certificate for this fleet: a server's only, written where the page reads it."""
+    import ipaddress
     for n in names:
         if not certs.well_formed(n):
             raise Refused(f"not a name: {n!r}", 422)
+    for a in ips:
+        try:
+            ipaddress.ip_address(a)
+        except ValueError:
+            raise Refused(f"not an address: {a!r}", 422) from None
     key = ec.generate_private_key(ec.SECP256R1())
     csr = (x509.CertificateSigningRequestBuilder()
            .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, certs.WEB_NAME)]))
@@ -277,13 +294,15 @@ def web_cert(fleet: str, names: list[str], ips: list[str], out_dir: Path) -> Pat
     out = certs.issue(fleet, certs.WEB_NAME, "gs", csr.public_bytes(certs.PEM).decode(), days=SERVICE_DAYS,
                       extra_dns=dns, extra_ips=("127.0.0.1", *ips), server_only=True)
     d = out_dir / fleet
-    d.mkdir(mode=0o750, parents=True, exist_ok=True)
+    d.mkdir(mode=0o755, parents=True, exist_ok=True)
     store.write_atomic(d / "web.key", key.private_bytes(certs.PEM, serialization.PrivateFormat.PKCS8,
-                                                         serialization.NoEncryption()), mode=0o640)
+                                                         serialization.NoEncryption()), mode=0o600)
     store.write_atomic(d / "web.crt", out["cert_pem"].encode(), mode=0o644)
     store.write_atomic(d / "ca.crt", out["ca_pem"].encode(), mode=0o644)
-    store.log(fleet, "the page's certificate", AT_THE_HOST, True, serial=out["serial"],
-              not_after=out["not_after"], names=sorted(set(dns)), addresses=sorted({"127.0.0.1", *ips}))
+    # the fleet that a caller by the address means: the page gives that fleet's block the default place
+    store.write_atomic(out_dir / "default-fleet", ((store.default_fleet() or fleet) + "\n").encode(), mode=0o644)
+    store.log(fleet, "the page's certificate", AT_THE_HOST, True, device_id=certs.WEB_NAME, role="gs",
+              serial=out["serial"], not_before=out["not_before"], not_after=out["not_after"], names=sorted(set(dns)), addresses=sorted({"127.0.0.1", *ips}))
     _own(store.fleet_dir(fleet) / "log")
     return d
 
@@ -327,7 +346,12 @@ def _read_old(ca_from: Path, release_from: Path | None) -> dict:
         raise Refused(f"{OLD_CA_CERT} is not the certificate of {OLD_CA_KEY}; nothing was moved", 409)
     if ca_crt.issuer != ca_crt.subject or not certs.signed_by(ca_crt, ca_crt):
         raise Refused("this CA was signed by another authority: not a fleet's own CA; nothing was moved", 409)
-    old = {"ca_key": ca_key_pem, "ca_crt": ca_crt_pem, "ca": ca_crt, "rel_key": None, "rel_pub": None}
+    old = {"ca_key": ca_key_pem, "ca_crt": ca_crt_pem, "ca": ca_crt, "rel_key": None, "rel_pub": None,
+           "issued": []}
+    try:
+        old["issued"] = [json.loads(x) for x in (ca_from / OLD_ISSUED).read_text().splitlines() if x.strip()]
+    except (OSError, ValueError):
+        pass                           # no list from before, or not readable: the boards' entries say less
     if release_from is not None:
         try:
             rk, rp = (release_from / OLD_RELEASE_KEY).read_bytes(), (release_from / OLD_RELEASE_PUB).read_bytes()
@@ -343,6 +367,7 @@ def unit_entry(fleet: str, u: dict, lifecycle: str) -> dict:
     """A register entry, in the one form every writer uses."""
     return {"unit": u["unit"], "fleet": fleet,
             "public_keys": {"certificate": u.get("key_sha256") or None},
+            "certificate_serial": u.get("cert_serial") or None,
             "certificate_not_after": u.get("cert_not_after") or None,
             "vehicle": u.get("vehicle") or None, "lifecycle": lifecycle, "state": "active",
             "since": store.now().isoformat(timespec="seconds")}
@@ -377,14 +402,24 @@ def move_in(fleet: str, ca_from: Path, release_from: Path | None, units: list[di
     if name in certs.ca_names_in_the_vault():
         raise Refused(f"a CA of the name {name!r} is in the vault already: one station's CA from before can "
                       "be moved in, once", 409)
+    # what the signer from before wrote of each board's last certificate goes into its entry
+    last = {r.get("device_id"): r for r in old["issued"] if isinstance(r, dict) and r.get("role") == "rig"}
+    units = [{**u, "cert_serial": u.get("cert_serial") or last.get(u["unit"], {}).get("serial"),
+              "cert_not_after": u.get("cert_not_after") or last.get(u["unit"], {}).get("not_after")} for u in units]
+    listed = {u["unit"] for u in units}
     plan = {"fleet": fleet, "ca_name": name, "ca_not_after": old["ca"].not_valid_after_utc.isoformat(),
-            "release_key": old["rel_key"] is not None, "units": [u["unit"] for u in units], "moved": False}
+            "release_key": old["rel_key"] is not None, "units": [u["unit"] for u in units],
+            # boards that got a certificate once and are not on the list: shown to the owner, not written
+            "certified_but_not_listed": sorted(k for k in last if isinstance(k, str) and k not in listed),
+            "moved": False}
     if not yes:
         return plan
     _lay_out(incoming, old["ca_key"], old["ca_crt"], old["rel_key"], old["rel_pub"])
     for u in units:
         (incoming / "register" / "units" / (u["unit"] + ".json")).write_text(
             json.dumps(unit_entry(fleet, u, "from before the vault"), indent=1, sort_keys=True) + "\n")
+    if old["issued"]:
+        (incoming / "issued-before.jsonl").write_text("".join(json.dumps(r, sort_keys=True) + "\n" for r in old["issued"]))
     (incoming / "state.json").write_text(json.dumps({"keys_in_two_places": True, "moved_in": store.now().isoformat(
         timespec="seconds")}, indent=1, sort_keys=True) + "\n")
     _own(incoming)

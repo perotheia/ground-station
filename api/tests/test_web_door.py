@@ -41,7 +41,7 @@ DOOR_KEY = "the-doors-own-key"
 STUB_CONF = """
 server {
     listen 8080;
-    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller"}'; }
+    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller", "fleet": "$http_x_gs_fleet"}'; }
 }
 """
 
@@ -82,17 +82,16 @@ def _key_and_csr(cn: str):
 
 
 def _fleet(tmp: Path, monkeypatch, name: str) -> dict:
-    """A fleet CA under tmp/<name>, the door's certificate, and one caller per role. Returns the file paths."""
-    from gs_api import hostpki
-    from gs_api.routers import pki
-    monkeypatch.setenv("GS_PKI_DIR", str(tmp / name / "ca"))
-    out = {"web": hostpki.make_web_cert(["localhost"], ["127.0.0.1"])}
+    """A fleet of the vault under tmp, the door's certificate, and one caller per role. Returns the file paths."""
+    from vaulthelp import a_vault, any_cert, web_cert
+    a_vault(tmp, monkeypatch, fleets=(name,))
+    out = {"web": web_cert(["localhost"], ["127.0.0.1"], fleet=name)}
     for role, who in (("operator", "alice"), ("rig", "unit-0001"), ("gs", "fleet-gs")):
         key, csr = _key_and_csr(who)
         d = tmp / name / role
         d.mkdir(parents=True)
         (d / "key.pem").write_text(key)
-        (d / "crt.pem").write_text(pki.issue(pki.SignRequest(device_id=who, role=role, csr_pem=csr))["cert_pem"])
+        (d / "crt.pem").write_text(any_cert(who, role, csr, fleet=name)["cert_pem"])
         out[role] = d
     return out
 
@@ -104,42 +103,98 @@ def door(tmp_path_factory):
         pytest.skip(f"NOT RUN: the web door's cases need docker with {_nginx_image()}: {why}")
     tmp = tmp_path_factory.mktemp("door")
     mp = pytest.MonkeyPatch()
-    try:
-        ours = _fleet(tmp, mp, "ours")
-        theirs = _fleet(tmp, mp, "another-fleet")
-    finally:
-        mp.undo()
+    ours = _fleet(tmp, mp, "ours")                 # the station's first fleet: who comes by the address means it
+    theirs = _fleet(tmp, mp, "another-fleet")      # a second fleet of the same station, with a page of its own
     (tmp / "stub.conf").write_text(STUB_CONF)
     for p in tmp.rglob("*"):                       # the containers' users must read them
         p.chmod(0o755 if p.is_dir() else 0o644)
     tmp.chmod(0o755)
     tag = "gsdoor-" + uuid.uuid4().hex[:8]
-    net, stub, web = tag + "-net", tag + "-api", tag + "-web"
+    net, stub, web, shut = tag + "-net", tag + "-api", tag + "-web", tag + "-shut"
     image = _nginx_image()
     _docker("network", "create", net)
+    server = None
     try:
+        # the signer itself, on this test network's own address of the host: the door asks it by name
+        gateway = _docker("network", "inspect", "-f", "{{(index .IPAM.Config 0).Gateway}}", net).stdout.strip()
+        import threading
+        import uvicorn
+        from gs_vault.app import app as signer_app
+        server = uvicorn.Server(uvicorn.Config(signer_app, host=gateway, port=8080, log_level="error"))
+        threading.Thread(target=server.run, daemon=True).start()
         _docker("run", "-d", "--rm", "--name", stub, "--network", net, "--network-alias", "gs-api",
                 "--memory", "64m", "-v", f"{tmp / 'stub.conf'}:/etc/nginx/conf.d/default.conf:ro", image)
-        _docker("run", "-d", "--name", web, "--network", net, "--memory", "64m",
-                "-p", "127.0.0.1::8443", "-e", f"GS_API_KEY={DOOR_KEY}", "-e", "GS_BIND=127.0.0.1",
-                "-v", f"{WEB / 'nginx.conf.template'}:/etc/nginx/templates/default.conf.template:ro",
-                "-v", f"{WEB / '10-door-guard.sh'}:/docker-entrypoint.d/10-door-guard.sh:ro",
-                "-v", f"{ours['web']}:/run/gs-web-tls:ro", image)
-        port = int(_docker("port", web, "8443/tcp").stdout.strip().rsplit(":", 1)[1])
-        ready = {"port": port, "ours": ours, "theirs": theirs, "image": image, "tmp": tmp, "web": web}
+        _docker("run", "-d", "--name", web, "--network", net, "--memory", "64m", "--add-host", f"gs-vault:{gateway}",
+                "-p", "127.0.0.1::8443", *_door_args(tmp / "web-tls"), image)
+        # a second door whose signer does not answer (nothing listens there)
+        _docker("run", "-d", "--name", shut, "--network", net, "--memory", "64m", "--add-host", "gs-vault:127.0.0.1",
+                "-p", "127.0.0.1::8443", *_door_args(tmp / "web-tls"), image)
+        ready = {"port": _port(web), "shut_port": _port(shut), "ours": ours, "theirs": theirs, "image": image,
+                 "tmp": tmp, "web": web, "tls": tmp / "web-tls", "vault": tmp / "security-vault"}
         deadline = time.time() + 30
         while True:                                   # the published port accepts before nginx listens behind it
             try:
-                _call(ready, None)
-                break
+                if _call(ready, ours["operator"])[0] == 200:      # and the signer answers behind the door
+                    break
             except (OSError, ssl.SSLError):
-                if time.time() > deadline:
-                    raise AssertionError("the door did not start:\n" + _docker("logs", web, check=False).stderr)
-                time.sleep(0.3)
+                pass
+            if time.time() > deadline:
+                raise AssertionError("the door did not start:\n" + _docker("logs", web, check=False).stderr)
+            time.sleep(0.3)
         yield ready
     finally:
-        _docker("rm", "-f", web, stub, check=False)
+        if server is not None:
+            server.should_exit = True
+        _docker("rm", "-f", web, shut, stub, check=False)
         _docker("network", "rm", net, check=False)
+        mp.undo()
+
+
+def _door_args(tls: Path | None, bind: str | None = "127.0.0.1") -> list[str]:
+    """The door as web/Dockerfile builds it, from the files of this tree."""
+    args = ["-e", f"GS_API_KEY={DOOR_KEY}",
+            "-v", f"{WEB / 'nginx.conf.template'}:/etc/nginx/templates/default.conf.template:ro",
+            "-v", f"{WEB / 'fleet-server.conf.in'}:/etc/nginx/fleet-server.conf.in:ro",
+            "-v", f"{WEB / 'gs-ask-the-signer.conf'}:/etc/nginx/gs-ask-the-signer.conf:ro",
+            "-v", f"{WEB / '10-door-guard.sh'}:/docker-entrypoint.d/10-door-guard.sh:ro"]
+    if bind is not None:
+        args += ["-e", f"GS_BIND={bind}"]
+    if tls is not None:
+        args += ["-v", f"{tls}:/run/gs-web-tls:ro"]
+    return args
+
+
+def _port(container: str) -> int:
+    return int(_docker("port", container, "8443/tcp").stdout.strip().rsplit(":", 1)[1])
+
+
+def _attacker(who: Path | None, tls: ssl.TLSVersion | None = None) -> ssl.SSLContext:
+    """A TLS client that does not care whose page answers, with `who`'s certificate in hand."""
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    if tls is not None:
+        ctx.minimum_version = ctx.maximum_version = tls
+    if who is not None:
+        ctx.load_cert_chain(str(who / "crt.pem"), str(who / "key.pem"))
+    return ctx
+
+
+def _raw(door, who: Path | None, sni: str | None, host: str, path: str = "/api/fleet", session=None,
+         tls: ssl.TLSVersion | None = None, ctx: ssl.SSLContext | None = None, seen: dict | None = None):
+    """One GET as somebody who picks the server name of the TLS connection and the Host line apart.
+    Returns (status, body, the TLS session); `seen` gets whether the server took the offered session up."""
+    import socket
+    ctx = ctx or _attacker(who, tls)
+    with socket.create_connection(("127.0.0.1", door["port"]), timeout=20) as sock:
+        with ctx.wrap_socket(sock, server_hostname=sni, session=session) as t:
+            t.sendall(f"GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n".encode())
+            data = b""
+            while chunk := t.recv(65536):
+                data += chunk
+            if seen is not None:
+                seen["reused"] = t.session_reused
+            head, _, body = data.partition(b"\r\n\r\n")
+            return int(head.split()[1]), body.decode(errors="replace"), t.session
 
 
 def _call(door, who: Path | None, path: str = "/api/fleet", headers: dict | None = None, ca: Path | None = None):
@@ -164,10 +219,12 @@ def _refused(status: int, body: str) -> None:
     assert "role operator" in json.loads(body)["detail"]
 
 
+OURS = {"key": DOOR_KEY, "door": "page", "caller": "alice", "fleet": "ours"}
+
+
 def test_an_operator_passes_and_the_door_adds_its_own_key(door):
     status, body = _call(door, door["ours"]["operator"], "/api/deployments?x=1")
-    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/deployments?x=1",
-                                                  "door": "page", "caller": "alice"}
+    assert status == 200 and json.loads(body) == {**OURS, "uri": "/api/deployments?x=1"}
 
 
 def test_an_operator_gets_the_page(door):
@@ -214,16 +271,16 @@ def test_a_key_in_a_callers_hand_changes_nothing(door):
     _refused(*_call(door, door["ours"]["rig"], headers={"X-GS-Key": DOOR_KEY}))
     # an operator who sends a key of their own: the door's key replaces it
     status, body = _call(door, door["ours"]["operator"], headers={"X-GS-Key": "a-callers-own-key"})
-    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/fleet", "door": "page", "caller": "alice"}
+    assert status == 200 and json.loads(body) == {**OURS, "uri": "/api/fleet"}
 
 
 def test_the_page_tells_gs_api_who_asks_and_a_caller_cannot_say_otherwise(door):
     """The page's mark and the verified name are the page's own: what a caller sends in their place is dropped."""
     for sent in ({"X-GS-Door": "", "X-GS-Caller": "bob"}, {"X-GS-Door": "host", "X-GS-Caller": "fleet-gs"},
-                 {"X-GS-Caller": ""}):
+                 {"X-GS-Caller": ""}, {"X-GS-Fleet": "another-fleet"}, {"X-Client-Cert": "x", "X-GS-Fleet": ""}):
         status, body = _call(door, door["ours"]["operator"], headers=sent)
         got = json.loads(body)
-        assert status == 200 and (got["door"], got["caller"]) == ("page", "alice"), (sent, got)
+        assert status == 200 and (got["door"], got["caller"], got["fleet"]) == ("page", "alice", "ours"), (sent, got)
 
 
 def test_the_scriptable_tool_passes_with_the_operators_files_and_sends_no_key(door, monkeypatch):
@@ -238,8 +295,7 @@ def test_the_scriptable_tool_passes_with_the_operators_files_and_sends_no_key(do
     monkeypatch.setenv("THEIA_GS_CERT", str(op / "crt.pem"))
     monkeypatch.setenv("THEIA_GS_CERT_KEY", str(op / "key.pem"))
     base = f"https://localhost:{door['port']}"
-    assert gs.GS(base, "a-callers-own-key")._req("GET", "/devices") == {"key": DOOR_KEY, "uri": "/api/devices",
-                                                                        "door": "page", "caller": "alice"}
+    assert gs.GS(base, "a-callers-own-key")._req("GET", "/devices") == {**OURS, "uri": "/api/devices"}
     monkeypatch.setenv("THEIA_GS_CERT", str(door["ours"]["rig"] / "crt.pem"))          # a board's certificate
     monkeypatch.setenv("THEIA_GS_CERT_KEY", str(door["ours"]["rig"] / "key.pem"))
     with pytest.raises(SystemExit) as e:
@@ -258,14 +314,10 @@ def test_the_door_speaks_tls_only(door):
     assert r.status == 400 and '"key"' not in body
 
 
-def _starts(door, *extra: str, tls: bool = True) -> subprocess.CompletedProcess:
+def _starts(door, *extra: str, tls: bool | Path = True) -> subprocess.CompletedProcess:
     """Start the door once with other settings and wait for it to end (nginx -t in place of serving)."""
-    args = ["run", "--rm", "--memory", "64m", "-e", f"GS_API_KEY={DOOR_KEY}", *extra,
-            "-v", f"{WEB / 'nginx.conf.template'}:/etc/nginx/templates/default.conf.template:ro",
-            "-v", f"{WEB / '10-door-guard.sh'}:/docker-entrypoint.d/10-door-guard.sh:ro",
-            "--add-host", "gs-api:127.0.0.1"]
-    if tls:
-        args += ["-v", f"{door['ours']['web']}:/run/gs-web-tls:ro"]
+    args = ["run", "--rm", "--memory", "64m", *extra, *_door_args(tls if isinstance(tls, Path) else door["tls"] if tls else None, bind=None),
+            "--add-host", "gs-api:127.0.0.1", "--add-host", "gs-vault:127.0.0.1"]
     return _docker(*args, door["image"], "nginx", "-t", check=False)
 
 
@@ -282,12 +334,119 @@ def test_the_door_refuses_to_start_without_a_bind_address(door):
 
 def test_the_door_refuses_to_start_without_its_certificate(door):
     r = _starts(door, "-e", "GS_BIND=127.0.0.1", tls=False)
-    assert r.returncode != 0 and "no certificate of the fleet" in r.stderr, r.stderr
+    assert r.returncode != 0 and "no fleet has a page certificate" in r.stderr, r.stderr
 
 
 def test_the_door_starts_on_an_address(door):
     r = _starts(door, "-e", "GS_BIND=192.0.2.10")
-    assert r.returncode == 0, r.stderr
+    assert r.returncode == 0 and "2 fleet(s) served; by the address: 'ours'" in r.stdout + r.stderr, r.stderr
+
+
+def test_the_door_does_not_start_when_a_fleets_files_are_not_whole_or_the_first_fleet_has_none(door, tmp_path):
+    import shutil as sh
+    half = tmp_path / "half"
+    sh.copytree(door["tls"], half)
+    (half / "another-fleet" / "web.key").unlink()
+    r = _starts(door, "-e", "GS_BIND=127.0.0.1", tls=half)
+    assert r.returncode != 0 and "no certificate of the fleet 'another-fleet'" in r.stderr, r.stderr
+    alone = tmp_path / "alone"                           # only the second fleet has a page: nobody's default
+    sh.copytree(door["tls"], alone)
+    sh.rmtree(alone / "ours")
+    r = _starts(door, "-e", "GS_BIND=127.0.0.1", tls=alone)
+    assert r.returncode != 0 and "the station's first fleet ('ours') has no page certificate" in r.stderr, r.stderr
+    for p in (half, alone):
+        for q in [p, *p.rglob("*")]:
+            q.chmod(0o755 if q.is_dir() else 0o644)
+
+
+# ── two fleets on one page: the fleet is the certificate's, never the block's (security model, A1) ────────
+
+B = "another-fleet.gs.fleet.theia"
+A = "ours.gs.fleet.theia"
+
+
+def test_each_fleets_person_passes_in_their_own_fleets_block(door):
+    status, body, _ = _raw(door, door["theirs"]["operator"], B, B)
+    got = json.loads(body)
+    assert status == 200 and (got["fleet"], got["caller"]) == ("another-fleet", "alice")
+    status, body, _ = _raw(door, door["ours"]["operator"], A, A)
+    assert status == 200 and json.loads(body)["fleet"] == "ours"
+
+
+@pytest.mark.parametrize("path", ["/api/fleet", "/", "/index.html"])
+def test_a_person_of_one_fleet_who_comes_by_the_address_and_names_the_other_fleets_host_is_refused(door, path):
+    """theia's trial: with no server name the TLS connection is the first fleet's, the certificate verifies,
+    and the Host line takes the request into the other fleet's block. The signer is asked with that block's
+    fleet and says no."""
+    status, body, _ = _raw(door, door["ours"]["operator"], None, B, path)
+    assert status == 403 and '"key"' not in body, (status, body)
+    status, body, _ = _raw(door, door["ours"]["operator"], None, A, path)      # their own block: let in
+    assert status == 200
+
+
+@pytest.mark.parametrize("who, sni, host", [("ours", B, B), ("ours", B, A), ("ours", A, B),
+                                            ("theirs", A, A), ("theirs", A, B), ("theirs", None, B),
+                                            ("theirs", None, A), ("theirs", None, "127.0.0.1")])
+def test_no_crossing_of_server_name_and_host_line_lets_a_person_into_the_other_fleet(door, who, sni, host):
+    try:
+        status, body, _ = _raw(door, door[who]["operator"], sni, host)
+    except (ssl.SSLError, ConnectionError):
+        return                                           # refused in the handshake
+    assert status in (400, 403, 421) and '"key"' not in body, (who, sni, host, status, body)
+
+
+@pytest.mark.parametrize("tls", [ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3])
+def test_a_tls_session_made_in_one_fleet_is_not_taken_up_in_the_other(door, tls):
+    """theia's trial: a session made by the address with our person's certificate, offered again under the
+    other fleet's server name, would carry that certificate into the other fleet's block without a new proof.
+    The door takes no session up: every connection is a new handshake under the server name it came with."""
+    ctx, seen = _attacker(door["ours"]["operator"], tls), {}
+    status, _, session = _raw(door, None, None, A, ctx=ctx)
+    assert status == 200
+    for sni, host in ((B, B), (B, A), (None, A)):
+        try:
+            status, body, _ = _raw(door, None, sni, host, session=session, ctx=ctx, seen=seen)
+        except (ssl.SSLError, ConnectionError):
+            continue
+        assert seen["reused"] is False, (sni, host)
+        if sni == B:
+            assert status in (400, 403, 421) and '"key"' not in body, (host, status, body)
+
+
+def test_a_struck_certificate_is_refused_at_the_next_call(door):
+    from cryptography import x509
+    crt = x509.load_pem_x509_certificate((door["theirs"]["operator"] / "crt.pem").read_bytes())
+    struck = door["vault"] / "another-fleet" / "register" / "struck"
+    assert _raw(door, door["theirs"]["operator"], B, B)[0] == 200
+    struck.write_text(format(crt.serial_number, "x") + "\n")
+    try:
+        assert _raw(door, door["theirs"]["operator"], B, B)[0] == 403
+        assert _raw(door, door["theirs"]["operator"], B, B, "/")[0] == 403
+    finally:
+        struck.unlink()
+    assert _raw(door, door["theirs"]["operator"], B, B)[0] == 200
+
+
+def test_when_the_signer_does_not_answer_the_door_is_shut_and_says_so(door):
+    shut = {**door, "port": door["shut_port"]}
+    for path in ("/api/fleet", "/"):
+        status, body = _call(shut, door["ours"]["operator"], path)
+        assert status == 503 and "signer" in json.loads(body)["detail"] and '"key"' not in body
+    _refused(*_call(shut, None))                         # and without a certificate it is a plain no, as ever
+
+
+def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
+    """Read from the configuration as it is written: a location that serves and does not ask would be open."""
+    block = (WEB / "fleet-server.conf.in").read_text()
+    places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
+    serving = {name: body for name, body in places if not name.startswith("@")}
+    assert sorted(serving) == ["/", "/api/", "= /_who"]
+    assert "internal;" in serving.pop("= /_who")
+    for name, body in serving.items():
+        assert "include /etc/nginx/gs-ask-the-signer.conf;" in body, f"location {name} serves without asking"
+    assert "auth_request     /_who;" in (WEB / "gs-ask-the-signer.conf").read_text()
+    assert not re.search(r"^\s*(return|proxy_pass|try_files|root|alias)\b(?!.*html;)", re.sub(
+        r"^    location.*?^    \}", "", block, flags=re.M | re.S).replace("root /usr/share/nginx/html;", ""), re.M)
 
 
 # ── the compose files: no door on every interface (these need no docker) ──────────────────────────────────
@@ -311,23 +470,40 @@ def test_the_hosts_door_is_loopback_written_out_and_the_peoples_door_is_tls():
     ports = dict(_published(REPO / "docker-compose.yml"))
     assert re.match(r"^127\.0\.0\.1:\$\{GS_HOST_PORT:-\d+\}:8080$", ports["gs-api"]), ports["gs-api"]
     assert ports["gs-web"].endswith(":8443") and ports["gs-web"].startswith("${GS_BIND:-127.0.0.1}:")
-    template = (WEB / "nginx.conf.template").read_text()
+    template = (WEB / "fleet-server.conf.in").read_text()
     listens = re.findall(r"^\s*listen\s+([^;]+);", template, re.M)
-    assert listens == ["8443 ssl"], f"the door listens on {listens}"
+    assert listens == ["8443 ssl@DEFAULT@"], f"the door listens on {listens}"
     assert "ssl_verify_client       on;" in template
+    shared = (WEB / "nginx.conf.template").read_text()
+    assert "ssl_session_tickets off;" in shared and re.search(r"^ssl_session_cache\s+off;", shared, re.M)
     web = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]["gs-web"]
     assert web["environment"]["GS_BIND"] == "${GS_BIND:-127.0.0.1}"     # what the guard reads is what is published
 
 
 def test_the_station_comes_back_after_a_reboot():
     services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
-    assert sorted(services) == ["colony-api", "gs-api", "gs-s3", "gs-web"]
+    assert sorted(services) == ["colony-api", "gs-api", "gs-s3", "gs-vault", "gs-web"]
     assert {n: s.get("restart") for n, s in services.items()} == dict.fromkeys(services, "unless-stopped")
+
+
+def test_only_the_signer_has_the_vault_and_it_has_no_door_to_the_host():
+    """Step 2, lines 1 and 2: one container mounts the security vault, as a user of its own, with no port."""
+    services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
+    mounts = {n: [str(v) for v in (s.get("volumes") or [])] for n, s in services.items()}
+    assert [n for n, vs in mounts.items() if any("GS_VAULT_PATH" in v or "security-vault" in v for v in vs)] == ["gs-vault"]
+    vault = services["gs-vault"]
+    assert "ports" not in vault and vault["user"] == "${GS_VAULT_UID:-10501}:${GS_VAULT_UID:-10501}"
+    assert [n for n, s in services.items() if "GS_VAULT_UID" in str(s.get("user", ""))] == ["gs-vault"]
+    assert not any("GS_PKI_PATH" in v or "fleet-ca" in v for vs in mounts.values() for v in vs)   # no CA folder anywhere else
+    # the page reads its certificates and cannot write them; the signer writes them
+    assert [v for v in mounts["gs-web"] if "GS_WEB_TLS_PATH" in v][0].endswith(":ro")
+    assert not any(k in services["gs-vault"].get("environment", {}) for k in ("GS_API_KEY", "MENDER_TOKEN", "COLONY_API_KEY"))
 
 
 def test_the_host_door_refuses_without_the_key(tmp_path, monkeypatch):
     """gs-api itself, which the host's door publishes: no key, no answer (health apart)."""
-    monkeypatch.setenv("GS_PKI_DIR", str(tmp_path / "fleet-ca"))
+    from vaulthelp import a_vault
+    a_vault(tmp_path, monkeypatch)
     from fastapi.testclient import TestClient
     from gs_api.app import create_app
     c = TestClient(create_app())

@@ -30,12 +30,13 @@ must be up first (`mender/server/up.sh up`): it owns the docker network this
 stack joins. `docker compose` refuses to start until `.env` sets `MENDER_TOKEN`
 (a Mender PAT), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `GS_API_KEY`, `COLONY_API_KEY`,
 `GS_COM_AGGREGATOR`, `MENDER_CA_PATH`, `MENDER_GATEWAY_IP`, `SSH_KEY`,
-`GS_PKI_PATH` and `THEIA_S3_ENDPOINT`; the install document writes that file.
+`GS_VAULT_PATH`, `GS_WEB_TLS_PATH`, `GS_OWN_PATH` and `THEIA_S3_ENDPOINT`; the install document writes that file.
 
 ```sh
-docker compose up -d --build  # gs-s3 + gs-api + colony-api + gs-web
-docker compose exec gs-api python -m gs_api.hostpki web-cert --ip <GS_BIND>   # once: the page's own certificate
-docker compose restart gs-web
+docker compose up -d --build gs-s3 gs-vault colony-api gs-api
+docker compose exec gs-vault vaultctl fleet-new main                  # once: the fleet, its CA and release key in the vault
+docker compose exec gs-vault vaultctl web-cert main --ip <GS_BIND>    # the page's own certificate
+docker compose up -d --build                                          # + gs-web
 # UI on https://<GS_BIND>:8088  (GS_BIND defaults to 127.0.0.1), with an operator's certificate in the browser
 ```
 
@@ -50,8 +51,11 @@ The ground station has two doors:
   `GET /api/health` answers `401` without the `X-GS-Key` header. The key is a secret of that host; it is for
   what acts at the host itself (the host tools, the first operator certificate, a run driven from the host).
 
-The roles that are the ground station's own (`gs`, `station`) and the page's certificate are made at the host
-only, by `python -m gs_api.hostpki` inside the container; `/api/pki/sign` gives a board's and a person's. By the
+`gs-api` holds no key of a fleet. The fleet CA and the release key live in the security vault, which only the
+signer `gs-vault` mounts (folder `vault/`); `gs-api` carries requests to it (`gs_api/vault_client.py`). The
+roles that are the ground station's own (`gs`, `station`), the page's certificate and a new fleet are made at
+the host only, by `vaultctl` in the signer's container; `/api/pki/sign` asks the signer for a board's and a
+person's. By the
 page it gives a person only their own certificate again (the page tells `gs-api` whose certificate was shown); a
 new person's and every board's are asked at the host's door.
 

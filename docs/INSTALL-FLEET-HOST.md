@@ -46,7 +46,10 @@ MENDER_SERVER_DIR=~/fleet/mender-server ground-station/mender/server/up.sh token
 # 2. secrets + the GS environment
 (umask 077; ssh-keygen -q -t ed25519 -N "" -C fleet-gs@$(hostname) -f secrets/fleet_ssh
  for s in s3_secret gs_api_key colony_api_key; do openssl rand -hex 24 > secrets/$s; done
- mkdir -p secrets/fleet-ca/web secrets/swp-signing theia-ws)   # fleet-ca/web: the page's certificate, made in step 3
+ mkdir -p secrets/swp-signing secrets/gs-own web-tls theia-ws)   # gs-own: gs-api's own client key; web-tls: the page's certificates
+# the security vault: a folder of the signer's own user (10501, or GS_VAULT_UID), which no other service mounts.
+# A production fleet's vault is not on a machine that developers use (security model, A8).
+sudo install -d -m 0700 -o 10501 -g 10501 security-vault && sudo chown 10501:10501 web-tls
 (umask 077; cat > ground-station/.env <<ENV
 COMPOSE_PROJECT_NAME=fleet-gs
 MENDER_NETWORK=fleet-mender_default
@@ -66,7 +69,9 @@ COLONY_DIR=$HOME/fleet/colony
 THEIA_WS_DIR=$HOME/fleet/theia-ws
 SSH_KEY=$HOME/fleet/secrets/fleet_ssh
 TS_API_TOKEN_PATH=$HOME/.config/colony-fleet/ts_api_token
-GS_PKI_PATH=$HOME/fleet/secrets/fleet-ca
+GS_VAULT_PATH=$HOME/fleet/security-vault
+GS_WEB_TLS_PATH=$HOME/fleet/web-tls
+GS_OWN_PATH=$HOME/fleet/secrets/gs-own
 GS_BIND=127.0.0.1
 GS_WEB_PORT=8088
 GS_COM_AGGREGATOR=<the master rig's tailnet address, or no-rig-yet.invalid>:7700
@@ -74,17 +79,27 @@ ENV
 )
 [ -e "$HOME/.config/colony-fleet/ts_api_token" ] || sed -i /^TS_API_TOKEN_PATH=/d ground-station/.env   # or Docker makes a folder of that name
 
-# 3. the GS: the signer first, then the page's own certificate (from the fleet CA, made here at the host), then
-#    the page, which does not serve without one. Name every address the page is to answer on.
-cd ground-station && docker compose -f docker-compose.yml up -d --build gs-s3 colony-api gs-api   # all but the page; makes its buckets by itself
-docker compose -f docker-compose.yml exec gs-api python -m gs_api.hostpki web-cert --ip 127.0.0.1 --ip $TS_IP
-docker compose -f docker-compose.yml up -d --build
-#    the page's certificate lives 90 days: the same web-cert line again, then `docker compose restart gs-web`
+# 3. the GS: everything but the page; then the fleet owner's deeds at the host (vaultctl, in the signer's
+#    container); then the page, which does not serve without a fleet's certificate.
+cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+dc up -d --build gs-s3 gs-vault colony-api gs-api            # gs-api makes its buckets by itself
+dc exec gs-vault vaultctl fleet-new main                    # the fleet: its CA and its release key, made in the vault
+dc exec gs-vault vaultctl web-cert main --ip $TS_IP         # the page's certificate; name every address it answers on
+#    gs-api's own certificate towards the boards' com: the first is made here, later it renews it itself
+dc exec -T gs-api python -m gs_api.hostpki csr main | dc exec -T gs-vault vaultctl cert main fleet-gs --role gs \
+  | dc exec -T gs-api python -m gs_api.hostpki take-cert main
+dc up -d --build
+#    the page's certificate lives 90 days: the same web-cert line again, then `dc restart gs-web`
+#    a second fleet: fleet-new and web-cert with its name, and the own-certificate line; it is served under
+#    the name <fleet>.gs.fleet.theia, the first fleet also by the address
+#    `dc exec gs-vault vaultctl fleets` shows every fleet's state and what the owner has to do; `... log main`
+#    every signature given or refused and every deed done here
 #    the first operator certificate, through the host's door; hand the three files to the person they are for
 GS=http://127.0.0.1:8090 GS_API_KEY_FILE=~/fleet/secrets/gs_api_key THEIA_FLEET_DIR=~/fleet/operators/<name> \
   tools/operator-cert.sh <name>
 
 # 4. the OTA signing key (private key stays here) + its public half in the provisioning plane
+#    (until the release signing moves to the signer, work item G5, tools/swp-publish.sh reads it here)
 cd ~/fleet/secrets/swp-signing && (umask 077; openssl genrsa -out artifact-signing-key.pem 3072)
 openssl rsa -in artifact-signing-key.pem -pubout -out artifact-verify-key.pem
 docker exec -i gs-api python -c "
@@ -113,6 +128,39 @@ And from another machine of the host's local network: neither 80, 443, 8088, 809
 
 Every container has the rule to start again with the host; that a reboot brings all of it back is not tried yet.
 
+## A station from before the vault: the move
+
+Until the move the updated station serves everything that needs no new signature; what needs one answers that
+no fleet is in the vault and names the command. Nothing moves a key by itself, and the new code opens no old
+key file. Run the move right after the update.
+
+```sh
+cd ~/fleet && mkdir -p secrets/gs-own web-tls && sudo install -d -m 0700 -o 10501 -g 10501 security-vault \
+  && sudo chown 10501:10501 web-tls
+# in ground-station/.env: take GS_PKI_PATH out; add GS_VAULT_PATH, GS_WEB_TLS_PATH, GS_OWN_PATH as in step 2
+cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; } && dc up -d --build gs-s3 gs-vault colony-api gs-api
+# 1. the boards this station knows. Read the list: a board that is not in a fleet's register is not served.
+dc exec -T gs-api python -m gs_api.hostpki units > ~/fleet/units.json
+# 2. the first deed. Without --yes it shows what it would do and changes nothing. The old places are mounted
+#    for this run only, which runs as root to read them and leaves the vault's files to the vault's user.
+move() { dc run --rm --user 0 -v ~/fleet/secrets/fleet-ca:/run/old-ca -v ~/fleet/secrets/swp-signing:/run/old-release \
+         -v ~/fleet/units.json:/run/units.json:ro gs-vault vaultctl move-in main --ca-from /run/old-ca \
+         --release-from /run/old-release "$@"; }
+move --units /run/units.json            # read it; then:
+move --units /run/units.json --yes
+# 3. the same CA is now the fleet "main" of the vault. gs-api's own client key is a service's key, not the
+#    fleet's: it goes to gs-api's own folder. The page gets its certificate in the new place.
+sudo install -d -m 0700 ~/fleet/secrets/gs-own/main && sudo mv ~/fleet/secrets/fleet-ca/gs-client.key \
+  ~/fleet/secrets/fleet-ca/gs-client.crt ~/fleet/secrets/gs-own/main/
+dc exec gs-vault vaultctl web-cert main --ip $TS_IP && dc up -d --build
+# 4. run the checks below. The fleet's keys are now in TWO places, and the station says so at every start and
+#    in `vaultctl fleets`. Up to here the way back is the code from before on the old files.
+# 5. the second deed removes the old private files (the public ones stay). After it there is NO way back.
+move --finish
+```
+The boards notice nothing: the CA and the release key are the same. A fleet CA from before keeps its end
+date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no end.
+
 ## Day to day
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):
   `MINIO_USER=theia-gs MINIO_PASSWORD=<s3 secret> theia release services --arch ai64 --version <v> --s3 http://127.0.0.1:9000`
@@ -121,11 +169,11 @@ Every container has the rule to start again with the host; that a reboot brings 
   `POST /api/deployments/base {"rig","kind":"provision","ip","user","role":"master","runtime_version"}`: VPN join
   (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
   Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
-- **A fleet CA made before the signer wrote the key identifier:** `gs-api` says so in its log at its start. A tool
-  that checks certificates strictly (Python from 3.13 on) then refuses the page. The fleet owner, at the host:
-  `docker compose exec gs-api python -m gs_api.hostpki ca-key-id` writes the CA's certificate anew for the same
-  key, name and dates and keeps the former file; then the `web-cert` line again and `docker compose restart
-  gs-web`. Boards go on with their copy; people take the new file with their next renewal. It refuses a CA that
+- **A fleet CA made before the signer wrote the key identifier:** the signer and `gs-api` say so in their logs
+  at every start, and `vaultctl fleets` shows it. A tool that checks certificates strictly (Python from 3.13 on)
+  then refuses the page. The fleet owner, at the host: `docker compose exec gs-vault vaultctl ca-key-id <fleet>`
+  writes the CA's certificate anew for the same key, name and dates and keeps the former file; then the
+  `web-cert` line again and `docker compose restart gs-web`. Boards go on with their copy; people take the new file with their next renewal. It refuses a CA that
   another authority signed, and a certificate that is not the key file's.
 - **Operator certificate** (the page, supervisor-gui, rtdb): a person's first one at the host (step 3 above); a
   renewal by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`.

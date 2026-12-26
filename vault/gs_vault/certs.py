@@ -27,7 +27,10 @@ FLEET_DNS = "fleet.theia"
 UPDATE_SERVER = "docker.mender.io"    # the update server's gateway, by its usual name
 ORG = "perotheia fleet"
 CA_NAME_BEFORE = "perotheia fleet CA"  # the name of every CA made before fleets had names; a moved-in CA keeps it
-CA_DAYS = 3650
+# "No end", as X.509 writes it (RFC 5280, 4.1.2.5). A new fleet's CA has it: a board's certificate is for the
+# board's life, and a board refuses every certificate once the CA that signed it has ended. A CA from before
+# keeps its dates; its end is shown wherever the fleet's state is shown.
+NO_END = dt.datetime(9999, 12, 31, 23, 59, 59, tzinfo=dt.timezone.utc)
 PEM = serialization.Encoding.PEM
 
 CA_KEY_ID_NOTICE = ("the fleet CA's certificate names no key (it was made before the signer wrote the key "
@@ -111,7 +114,7 @@ def new_ca_files(fleet: str) -> tuple[bytes, bytes]:
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, f"{CA_NAME_BEFORE} {fleet}"),
                       x509.NameAttribute(NameOID.ORGANIZATION_NAME, ORG)])
     now = store.now()
-    cert = ca_certificate(key, name, now - dt.timedelta(minutes=5), now + dt.timedelta(days=CA_DAYS))
+    cert = ca_certificate(key, name, now - dt.timedelta(minutes=5), NO_END)
     return (key.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()),
             cert.public_bytes(PEM))
 

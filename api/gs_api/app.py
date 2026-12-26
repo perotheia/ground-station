@@ -35,14 +35,30 @@ def _make_buckets(tries: int = 60, wait: float = 5.0) -> None:
     log.warning("the store's buckets could not be made: %s", last)
 
 
+def _say_vault_state() -> None:
+    """At every start: what the signer says the fleet owner has to do (a fleet's keys in two places, a CA
+    certificate from before). The signer may come up after the API; nothing here changes anything."""
+    import logging
+    import time
+    from . import vault_client
+    log = logging.getLogger("uvicorn.error")
+    for _ in range(12):
+        try:
+            for n in vault_client.notices():
+                log.warning("%s", n)
+            return
+        except Exception:  # noqa: BLE001  (not up yet)
+            time.sleep(5)
+    log.warning("%s: the fleets' state could not be read at this start", vault_client.DOWN)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
     # resume the followers of the provisioning runs this GS started (Mender auto-accept after a restart)
     import threading
     threading.Thread(target=rigs.resume_followers, daemon=True, name="resume-followers").start()
     threading.Thread(target=_make_buckets, daemon=True, name="make-buckets").start()
-    from .routers import pki as _pki
-    _pki.say_ca_state()      # a CA certificate from before is said, with the host's command; never changed here
+    threading.Thread(target=_say_vault_state, daemon=True, name="vault-state").start()
     yield
 
 

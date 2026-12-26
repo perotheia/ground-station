@@ -33,6 +33,20 @@ def test_two_fleets_have_two_cas_with_two_names_and_two_release_keys(vault):
     assert (vault / "a/release/release.pub").read_bytes() != (vault / "b/release/release.pub").read_bytes()
 
 
+def test_a_new_fleets_ca_has_no_end_and_a_strict_library_takes_it(vault, tmp_path):
+    """A board's certificate is for the board's life; under a CA that ends, every board is refused that day."""
+    import shutil
+    import subprocess
+    s = signer.fleet_new("a")
+    assert s["ca_not_after"] == "9999-12-31T23:59:59+00:00"
+    leaf = tmp_path / "leaf.crt"
+    leaf.write_text(signer.host_cert("a", "station-1", "station", csr_for("station-1")[1])["cert_pem"])
+    if shutil.which("openssl"):
+        r = subprocess.run(["openssl", "verify", "-x509_strict", "-CAfile", str(vault / "a/ca/ca.crt"), str(leaf)],
+                           capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
+
+
 def test_a_fleet_is_made_once(vault):
     signer.fleet_new("a")
     before = (vault / "a/ca/ca.crt").read_bytes()
@@ -95,20 +109,30 @@ def test_a_station_cannot_carry_a_name_of_a_server_of_the_ground_station(vault, 
     with pytest.raises(Refused):
         signer.host_cert("a", name, "station", csr_for(name)[1])
     last = store.log_lines("a")[-1]
-    assert (last["result"], last["for"], last["name"]) == ("refused", AT_THE_HOST, name)
+    assert (last["result"], last["for"], last["device_id"]) == ("refused", AT_THE_HOST, name)
 
 
 def test_the_pages_certificate_is_a_servers_only_and_answers_by_the_fleets_name(vault, tmp_path):
     signer.fleet_new("a")
     d = signer.web_cert("a", ["gs.example"], ["192.0.2.7"], tmp_path / "web-tls")
     assert d == tmp_path / "web-tls" / "a" and sorted(p.name for p in d.iterdir()) == ["ca.crt", "web.crt", "web.key"]
+    assert (tmp_path / "web-tls" / "default-fleet").read_text() == "a\n"
     c = x509.load_pem_x509_certificate((d / "web.crt").read_bytes())
     assert list(c.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.SERVER_AUTH]
     san = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert {"a.gs.fleet.theia", "gs.fleet.theia", "localhost", "gs.example"} <= set(san.get_values_for_type(x509.DNSName))
     assert (d / "ca.crt").read_bytes() == (vault / "a/ca/ca.crt").read_bytes()
+    assert stat.S_IMODE((d / "web.key").stat().st_mode) == 0o600
     # and from now on nobody else gets one of the page's names
     assert certs.reserved_name("gs.example") and certs.reserved_name("192.0.2.7")
+
+
+@pytest.mark.parametrize("names, ips", [(["not a name"], []), ([], ["not-an-address"]), (["gs.example."], [])])
+def test_the_pages_certificate_is_not_made_for_a_bad_name_or_address(vault, tmp_path, names, ips):
+    signer.fleet_new("a")
+    with pytest.raises(Refused):
+        signer.web_cert("a", names, ips, tmp_path / "web-tls")
+    assert not (tmp_path / "web-tls").exists()
 
 
 def test_what_is_shown_of_a_fleet_is_public(vault):

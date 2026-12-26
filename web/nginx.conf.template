@@ -1,85 +1,19 @@
-# gs-web nginx (envsubst template): THE PEOPLE'S DOOR of the ground station (security model, rules N7, H1).
+# gs-web nginx: THE PEOPLE'S DOOR of the ground station (security model, rules N7, H1, A1).
 #
-# It serves the built SPA and proxies /api to gs-api, and it does so for ONE kind of caller: a person who
-# has proven who they are with a certificate of the fleet whose role is operator. Nothing passes without
-# it, neither the page nor a call:
-#   - TLS only, with the door's own certificate from the fleet CA (made at the host: python -m gs_api.hostpki
-#     web-cert), so the tools check it against the CA they already hold;
-#   - a client certificate is required and verified against the fleet CA;
-#   - its role must be operator. A board's certificate (role rig) is of the fleet and is refused: a board is
-#     no person. The ground station's own services (role gs) do not come in by this door either;
-#   - the API key is added only here, after that proof, and REPLACES whatever X-GS-Key the caller sent:
-#     a key in a caller's hand changes nothing at this door;
-#   - gs-api is told that the call came by the page and whose certificate was shown (X-GS-Door, X-GS-Caller,
-#     both set here), so that what belongs to the host's door stays there.
-# The role is read from the certificate's subject (OU), which the fleet's signer writes itself and never
-# copies from a request; its names cannot hold a comma or an equals sign (api/gs_api/routers/pki.py).
+# This file is the part all fleets share. The door itself is one server block per fleet, written at the
+# container's start from fleet-server.conf.in for every fleet that has a page certificate in /run/gs-web-tls
+# (10-door-guard.sh; the certificate: vaultctl web-cert FLEET, at the host).
 #
-# ${GS_API_KEY} is substituted at container start (nginx:alpine /etc/nginx/templates); it stays inside the
-# compose network. The host's own door (gs-api on the host's loopback, with the key) is in docker-compose.yml.
+# What a block lets through is decided by the signer (gs-vault), which is asked before EVERY call with the
+# certificate the caller showed and the block's fleet (fleet-server.conf.in, location /_who): the signer
+# checks the signature of that fleet's CA, the time, the strikes and the role, and answers with the fleet,
+# the name and the role that the certificate proves. Nothing is read here from a certificate's names.
+#
+# A TLS session is never taken up again: a resumed session would carry the certificate of an earlier
+# connection, made by another server name, into this fleet's block.
 
-map $ssl_client_s_dn $gs_role {
-    default "";
-    "~(^|,)OU=operator(,|$)" operator;
-}
-# The name in the verified certificate (its CN), handed to gs-api so that it knows WHO asks: by the page a
-# person gets only their own certificate again (api/gs_api/routers/pki.py, sign).
-map $ssl_client_s_dn $gs_name {
-    default "";
-    "~(?:^|,)CN=(?<cn>[^,]+)" $cn;
-}
-map "$ssl_client_verify:$gs_role" $gs_person {
-    default 0;
-    "SUCCESS:operator" 1;
-}
+ssl_session_tickets off;
+ssl_session_cache   off;
 
 log_format gs_door '$remote_addr [$time_iso8601] "$request" $status $body_bytes_sent '
-                   'verify=$ssl_client_verify who="$ssl_client_s_dn"';
-
-server {
-    listen 8443 ssl;
-    server_name _;
-    root /usr/share/nginx/html;
-    index index.html;
-    access_log /var/log/nginx/access.log gs_door;
-
-    ssl_certificate         /run/gs-web-tls/web.crt;
-    ssl_certificate_key     /run/gs-web-tls/web.key;
-    ssl_client_certificate  /run/gs-web-tls/ca.crt;     # the fleet CA: the only issuer a caller may have
-    ssl_verify_client       on;
-    ssl_verify_depth        1;
-    ssl_protocols           TLSv1.2 TLSv1.3;
-
-    # No certificate (496), one the fleet CA did not sign (495), plain HTTP (497), a certificate of the fleet
-    # that is not an operator's (the 403 below): each is refused with the reason, before any location.
-    error_page 403 495 496 =403 @refused;
-    error_page 497 =400 @plain;
-    if ($gs_person = 0) { return 403; }
-
-    location @refused {
-        default_type application/json;
-        return 403 '{"detail": "this door asks for a certificate of the fleet with the role operator (tools/operator-cert.sh); a key changes nothing here"}';
-    }
-    location @plain {
-        default_type application/json;
-        return 400 '{"detail": "this door speaks TLS only"}';
-    }
-
-    # API → gs-api (same compose network). The key is the door's, never the caller's.
-    location /api/ {
-        proxy_pass http://gs-api:8080/api/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-GS-Key "${GS_API_KEY}";
-        # the page's mark and the caller's verified name: set here, replacing whatever the caller sent
-        proxy_set_header X-GS-Door "page";
-        proxy_set_header X-GS-Caller $gs_name;
-        proxy_read_timeout 900s;   # /api/deployments/base waits for the play (a provision takes minutes; 60 s gave a 504)
-        proxy_send_timeout 900s;
-    }
-
-    # SPA fallback — any non-file route serves index.html (client-side tabs).
-    location / {
-        try_files $uri $uri/ /index.html;
-    }
-}
+                   'verify=$ssl_client_verify who="$ssl_client_s_dn" by="$ssl_client_i_dn" fleet=$server_name';

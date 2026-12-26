@@ -59,13 +59,15 @@ services:
     # the host. The address is written out, not a variable: this door is never on another interface.
     # From the people's list on (work item G4) it becomes the fleet owner's door, and stations move to their
     # own certificate. Everybody else comes by the people's door, gs-web below.
+    # gs-api holds NO key of a fleet (security model, rule A2): it does not mount the security vault and asks
+    # the signer, gs-vault. What it keeps in GS_OWN_PATH is its own client key towards a board's com.
     ports:
       - "127.0.0.1:${GS_HOST_PORT:-8090}:8080"
     volumes:
       - ./fleet:/gs/fleet:ro      # clients.py loads fleet.py (the Mender client)
       - "${MENDER_CA_PATH:?}:/run/mender-server-ca.crt:ro"                # pins the Mender gateway certificate
       - "${TS_API_TOKEN_PATH:-/dev/null}:/run/secrets/ts_api_token:ro"   # unset = VPN join disabled
-      - "${GS_PKI_PATH:?set GS_PKI_PATH to a 0700 host directory for the fleet CA}:/run/fleet-ca"
+      - "${GS_OWN_PATH:?set GS_OWN_PATH to a 0700 host directory for gs-api's own client key}:/run/gs-own"
     extra_hosts:
       - "docker.mender.io:${MENDER_GATEWAY_IP:?set MENDER_GATEWAY_IP (the address the gateway answers on, e.g. the GS tailnet IP)}"
     environment:
@@ -87,12 +89,42 @@ services:
       COLONY_API: "${COLONY_API:-http://colony-api:8081}"
       # the fleet VPN backend (api/gs_api/vpn.py): the Tailscale API token as a 0600 FILE, mounted read-only
       TS_API_TOKEN_FILE: /run/secrets/ts_api_token
-      GS_PKI_DIR: /run/fleet-ca            # the fleet CA (routers/pki.py); the host dir is 0700
+      GS_OWN_DIR: /run/gs-own              # gs-api's own client key and certificate, per fleet (routers/pki.py)
+      GS_VAULT_URL: "http://gs-vault:8080"  # the signer, on this network only
       TS_TAILNET: "${TS_TAILNET:--}"
       COLONY_API_KEY: "${COLONY_API_KEY:?set COLONY_API_KEY in .env (openssl rand -hex 24)}"
       # The com aggregator answering ListMachines (cluster Observability presence +
       # the base-state mirror's rig→device map). The central board's com.
       GS_COM_AGGREGATOR: "${GS_COM_AGGREGATOR:?set GS_COM_AGGREGATOR=<fleet host>:7700 in .env}"
+    depends_on:
+      - gs-vault
+    networks:
+      - mender
+
+  # gs-vault: THE SIGNER (security model, section 3). The one container that mounts the security vault, and
+  # the one program that opens a fleet's private key. It runs as a user of its own, publishes NO port, and is
+  # reached on this network only. No key and no token opens it: a request that asks for a signature proves
+  # itself (vault/gs_vault/signer.py); the fleet owner's deeds are `docker compose exec gs-vault vaultctl ...`
+  # at this host. Neither GS_VAULT_PATH nor the user may be given to another service
+  # (api/tests/test_web_door.py checks this file).
+  #   GS_VAULT_PATH    the vault's host directory: 0700, owned by GS_VAULT_UID, on no shared disk
+  #   GS_WEB_TLS_PATH  where `vaultctl web-cert` writes the page's key and certificate, per fleet; gs-web reads it
+  #   GS_VAULT_UID     the vault's user (a number; default 10501)
+  gs-vault:
+    build:
+      context: ./vault
+      args:
+        VAULT_UID: "${GS_VAULT_UID:-10501}"
+    container_name: gs-vault
+    restart: unless-stopped   # the station comes back after a reboot of its host
+    user: "${GS_VAULT_UID:-10501}:${GS_VAULT_UID:-10501}"
+    volumes:
+      - "${GS_VAULT_PATH:?set GS_VAULT_PATH to the security vault's host directory (0700, owned by GS_VAULT_UID)}:/security-vault"
+      - "${GS_WEB_TLS_PATH:?set GS_WEB_TLS_PATH to the host directory for the page's certificates}:/run/gs-web-tls"
+    environment:
+      # names of this station's servers, which no unit and no person may carry (gs_vault/certs.py)
+      MENDER_SERVER: "${MENDER_SERVER:-https://docker.mender.io}"
+      GS_RESERVED_NAMES: "${GS_RESERVED_NAMES:-}"
     networks:
       - mender
 
@@ -137,8 +169,9 @@ services:
   # The operator web UI — the Mender-like fleet view + vendoring + monitoring.
   # Static SPA served by nginx, which proxies /api → gs-api.
   # THE PEOPLE'S DOOR (security model, rules N7 and H1): TLS, and nothing passes, page or call, without a
-  # verified certificate of the fleet with the role operator (web/nginx.conf.template). Its own certificate
-  # is made at the host:  docker compose exec gs-api python -m gs_api.hostpki web-cert --ip <GS_BIND>
+  # certificate that the signer says is the fleet's, with the role operator (web/fleet-server.conf.in: one
+  # block per fleet). Its own certificate is made at the host, per fleet:
+  #   docker compose exec gs-vault vaultctl web-cert <fleet> --ip <GS_BIND>
   gs-web:
     build: ./web
     container_name: gs-web
@@ -148,7 +181,7 @@ services:
       # interface: gs-web reads GS_BIND and refuses to start on 0.0.0.0 (web/10-door-guard.sh).
       - "${GS_BIND:-127.0.0.1}:${GS_WEB_PORT:-8088}:8443"
     volumes:
-      - "${GS_PKI_PATH:?}/web:/run/gs-web-tls:ro"      # web.crt, web.key, ca.crt: written by hostpki web-cert
+      - "${GS_WEB_TLS_PATH:?}:/run/gs-web-tls:ro"      # <fleet>/web.crt, web.key, ca.crt: written by vaultctl web-cert
     environment:
       # added to a proxied /api call AFTER the caller's operator certificate is verified; a key that a caller
       # sends is dropped. The browser never carries it.
@@ -156,6 +189,7 @@ services:
       GS_BIND: "${GS_BIND:-127.0.0.1}"
     depends_on:
       - gs-api
+      - gs-vault
     networks:
       - mender
 

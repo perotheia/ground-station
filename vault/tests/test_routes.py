@@ -39,9 +39,14 @@ def test_the_page_learns_fleet_name_and_role_from_the_certificate_itself(http):
     assert (r.headers["X-GS-Fleet"], r.headers["X-GS-Caller"], r.headers["X-GS-Role"]) == ("a", "station-1", "station")
     assert http.get("/v1/check", headers={"X-GS-Fleet": "b", "X-Client-Cert": quote(cert)}).status_code == 403
     assert http.get("/v1/check", headers={"X-GS-Fleet": "a"}).status_code == 403
-    assert http.get("/v1/check", headers={"X-GS-Fleet": "a", "X-Client-Cert": "junk"}).status_code == 422
-    assert http.get("/v1/check", headers={"X-GS-Fleet": "nope", "X-Client-Cert": quote(cert)}).status_code == 404
-    assert http.get("/v1/check", headers={"X-GS-Fleet": "../a", "X-Client-Cert": quote(cert)}).status_code == 422
+    # the page gets a yes or a no, whatever was wrong
+    assert http.get("/v1/check", headers={"X-GS-Fleet": "a", "X-Client-Cert": "junk"}).status_code == 403
+    assert http.get("/v1/check", headers={"X-GS-Fleet": "nope", "X-Client-Cert": quote(cert)}).status_code == 403
+    assert http.get("/v1/check", headers={"X-GS-Fleet": "../a", "X-Client-Cert": quote(cert)}).status_code == 403
+    # and the place of the page says which roles it is for
+    ok = {"X-GS-Fleet": "a", "X-Client-Cert": quote(cert)}
+    assert http.get("/v1/check?roles=operator", headers=ok).status_code == 403
+    assert http.get("/v1/check?roles=operator,station", headers=ok).status_code == 204
     # who names no fleet means the station's first
     assert http.get("/v1/check", headers={"X-Client-Cert": quote(cert)}).headers["X-GS-Fleet"] == "a"
 
@@ -58,6 +63,10 @@ def test_a_renewal_by_the_route_needs_the_proof_and_no_key(http):
     assert http.post("/v1/renew", json={**body, "signature": "AAAA"}).status_code == 403
     assert http.post("/v1/renew", json={**body, "role": "station"}).status_code == 422   # no field for it
     assert http.get("/v1/issued?fleet=a").json()["count"] == 2
+
+
+def test_with_no_fleet_the_page_is_told_that_the_signer_cannot_say(http):
+    assert http.get("/v1/check", headers={"X-Client-Cert": "x"}).status_code == 503
 
 
 def test_public_reads_show_no_private_thing(http, vault):

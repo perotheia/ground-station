@@ -73,12 +73,17 @@ def issued(fleet: str = "") -> dict:
 
 
 @app.get("/v1/check")
-def check(x_gs_fleet: str = Header(default=""), x_client_cert: str = Header(default="")) -> Response:
+def check(roles: str = "", x_gs_fleet: str = Header(default=""), x_client_cert: str = Header(default="")) -> Response:
     """For the page, before every call it lets through (nginx auth_request): the caller's certificate, as nginx
-    escapes it, and the fleet of the server block. The answer's headers carry what the certificate proves."""
-    if not x_client_cert:
-        raise Refused("no certificate")
-    who = signer.check(_fleet(x_gs_fleet), unquote(x_client_cert))
+    escapes it, the fleet of the server block, and the roles this place of the page is for. The answer's
+    headers carry what the certificate proves. The answer is 204 or 403; 503 only when there is no vault or no
+    fleet to ask, which the page shows as "the signer does not answer"."""
+    try:
+        if not x_client_cert:
+            raise Refused("no certificate")
+        who = signer.check(_fleet(x_gs_fleet), unquote(x_client_cert), tuple(r for r in roles.split(",") if r))
+    except Refused as e:
+        return JSONResponse(status_code=503 if e.status == 503 else 403, content={"detail": e.reason})
     return Response(status_code=204, headers={"X-GS-Fleet": who["fleet"], "X-GS-Caller": who["name"],
                                               "X-GS-Role": who["role"], "X-GS-Serial": who["serial"]})
 

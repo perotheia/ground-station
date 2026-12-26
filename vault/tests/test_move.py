@@ -26,7 +26,8 @@ def test_without_the_owners_yes_the_move_is_shown_and_nothing_is_changed(vault, 
     before = files(old)
     plan = signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=False)
     assert plan == {"fleet": "main", "ca_name": "perotheia fleet CA", "ca_not_after": plan["ca_not_after"],
-                    "release_key": True, "units": ["car1", "car2", "pi-bench"], "moved": False}
+                    "release_key": True, "units": ["car1", "car2", "pi-bench"], "certified_but_not_listed": [],
+                    "moved": False}
     assert list(vault.iterdir()) == [] and files(old) == before
 
 
@@ -55,6 +56,22 @@ def test_a_certificate_from_before_is_the_moved_fleets(vault, old):
     assert signer.check("main", board)["role"] == "rig" and signer.check("main", person)["name"] == "ada"
     new = signer.relay_sign("main", "car9", "rig", csr_for("car9")[1])          # and the same CA signs on
     assert new["ca_pem"].encode() == (old["ca_dir"] / "ca.crt").read_bytes()
+
+
+def test_what_the_signer_from_before_wrote_of_a_board_goes_into_its_entry(vault, old, capsys, tmp_path):
+    rows = [{"device_id": "car2", "role": "rig", "serial": "1a", "not_after": "2027-01-01T00:00:00+00:00"},
+            {"device_id": "car2", "role": "rig", "serial": "2b", "not_after": "2027-02-20T00:00:00+00:00"},
+            {"device_id": "ada", "role": "operator", "serial": "3c", "not_after": "2027-01-05T00:00:00+00:00"},
+            {"device_id": "scrapped-7", "role": "rig", "serial": "4d", "not_after": "2026-12-30T00:00:00+00:00"}]
+    (old["ca_dir"] / "issued.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    plan = signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=False)
+    assert plan["certified_but_not_listed"] == ["scrapped-7"]           # the owner sees it; it is not written
+    signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=True)
+    car2 = store.unit("main", "car2")
+    assert (car2["certificate_serial"], car2["certificate_not_after"]) == ("2b", "2027-02-20T00:00:00+00:00")
+    assert store.unit("main", "car1")["certificate_not_after"] == "2027-03-01T00:00:00+00:00"   # the list's own word
+    assert store.unit("main", "scrapped-7") is None and store.unit("main", "ada") is None
+    assert [r["serial"] for r in signer.issued("main")][:4] == ["1a", "2b", "3c", "4d"]
 
 
 def test_after_the_first_deed_the_station_says_that_the_keys_are_in_two_places(vault, old, capsys):

@@ -93,6 +93,11 @@ def main(argv: list[str] | None = None) -> int:
                       f"{'yes' if p['release_key'] else 'none'}; {len(p['units'])} board(s) into the register as active:")
                 for u in p["units"]:
                     print(f"  {u}")
+                if p["certified_but_not_listed"]:
+                    print(f"{len(p['certified_but_not_listed'])} name(s) got a board's certificate once and are NOT on "
+                          "the list; they are not written and will not be served:")
+                    for u in p["certified_but_not_listed"]:
+                        print(f"  {u}")
                 print("MOVED. The old private files are still where they were: the fleet's keys are in two "
                       "places until 'move-in --finish'." if p["moved"] else
                       "NOTHING WAS CHANGED: read the list, then run the same command with --yes.")

@@ -1,0 +1,80 @@
+# The people's door for the fleet "@FLEET@" (one block per fleet, from web/fleet-server.conf.in).
+#
+#   - TLS only, with the door's own certificate from THIS fleet's CA, so a tool checks the door against the
+#     CA it already holds;
+#   - a client certificate is required;
+#   - whose certificate it is, the SIGNER says (/_who): it must be one that this fleet's CA signed, in its
+#     time, not struck, with the role operator. Which block a request lands in proves nothing: a request by
+#     the address, or with another Host line, reaches a block whose fleet is not the certificate's, and the
+#     signer refuses it because the block names its own fleet when it asks;
+#   - a board's certificate (role rig) is of the fleet and is refused: a board is no person. The ground
+#     station's own services (role gs) do not come in by this door either;
+#   - the API key is added only here, after that answer, and REPLACES whatever X-GS-Key the caller sent;
+#   - gs-api is told that the call came by the page, and the fleet and the name that the signer answered
+#     (X-GS-Door, X-GS-Fleet, X-GS-Caller: all three set here, replacing whatever the caller sent).
+#
+# ${GS_API_KEY} is substituted at container start; it stays inside the compose network.
+server {
+    listen 8443 ssl@DEFAULT@;
+    server_name @FLEET@.gs.fleet.theia;
+    root /usr/share/nginx/html;
+    index index.html;
+    access_log /var/log/nginx/access.log gs_door;
+
+    ssl_certificate         /run/gs-web-tls/@FLEET@/web.crt;
+    ssl_certificate_key     /run/gs-web-tls/@FLEET@/web.key;
+    ssl_client_certificate  /run/gs-web-tls/@FLEET@/ca.crt;     # this fleet's CA
+    ssl_verify_client       on;
+    ssl_verify_depth        1;
+    ssl_protocols           TLSv1.2 TLSv1.3;
+
+    # No certificate (496), one that the CA of the TLS connection did not sign (495), plain HTTP (497), and
+    # the signer's no (403): each is refused with the reason. When the signer cannot be asked, the door is
+    # shut and says so (503): closed when in doubt.
+    error_page 403 495 496 =403 @refused;
+    error_page 497 =400 @plain;
+    error_page 500 =503 @signer_down;
+
+    location @refused {
+        default_type application/json;
+        return 403 '{"detail": "this door asks for a certificate of the fleet @FLEET@ with the role operator (tools/operator-cert.sh); a key changes nothing here"}';
+    }
+    location @plain {
+        default_type application/json;
+        return 400 '{"detail": "this door speaks TLS only"}';
+    }
+    location @signer_down {
+        default_type application/json;
+        return 503 '{"detail": "the signer (gs-vault) does not answer, so nobody can be let in; look at the ground station"}';
+    }
+
+    # The signer's word on the caller. Never reachable from outside; the two headers are set here.
+    location = /_who {
+        internal;
+        proxy_pass http://gs-vault:8080/v1/check?roles=operator;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-GS-Fleet "@FLEET@";
+        proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+    }
+
+    # API → gs-api (same compose network). The key is the door's, never the caller's.
+    location /api/ {
+        include /etc/nginx/gs-ask-the-signer.conf;
+        proxy_pass http://gs-api:8080/api/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-GS-Key "${GS_API_KEY}";
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Fleet $gs_fleet;
+        proxy_set_header X-GS-Caller $gs_caller;
+        proxy_read_timeout 900s;   # /api/deployments/base waits for the play (a provision takes minutes; 60 s gave a 504)
+        proxy_send_timeout 900s;
+    }
+
+    # SPA fallback: any non-file route serves index.html (client-side tabs).
+    location / {
+        include /etc/nginx/gs-ask-the-signer.conf;
+        try_files $uri $uri/ /index.html;
+    }
+}

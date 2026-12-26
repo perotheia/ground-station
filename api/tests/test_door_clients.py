@@ -37,13 +37,12 @@ def _operator_files(tmp: Path, monkeypatch, name: str = "alice") -> Path:
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
-    from gs_api.routers import pki
-    monkeypatch.setenv("GS_PKI_DIR", str(tmp / "fleet-ca"))
+    from vaulthelp import a_vault, any_cert
+    a_vault(tmp, monkeypatch)
     key = ec.generate_private_key(ec.SECP256R1())
     csr = (x509.CertificateSigningRequestBuilder()
            .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(key, hashes.SHA256()))
-    r = pki.issue(pki.SignRequest(device_id=name, role="operator",
-                                  csr_pem=csr.public_bytes(serialization.Encoding.PEM).decode()))
+    r = any_cert(name, "operator", csr.public_bytes(serialization.Encoding.PEM).decode())
     d = tmp / "theia-fleet"
     d.mkdir()
     (d / "operator.key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
@@ -148,7 +147,8 @@ def host_door(tmp_path, monkeypatch):
     """The real gs-api on a loopback port: the host's door."""
     import uvicorn
     from gs_api.app import create_app
-    monkeypatch.setenv("GS_PKI_DIR", str(tmp_path / "fleet-ca"))
+    from vaulthelp import a_vault
+    a_vault(tmp_path, monkeypatch)
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]

@@ -100,7 +100,7 @@ def _tls_channel(target: str):
     """The (mutual) TLS channel, never plaintext: the fleet PKI identity, else THEIA_COM_TLS_CA; raises when
     neither is configured."""
     import grpc  # noqa: PLC0415
-    if os.environ.get("GS_PKI_DIR"):
+    if os.environ.get("GS_OWN_DIR"):
         from .routers.pki import FLEET_DNS, gs_client_identity  # noqa: PLC0415
         ca, key, cert = gs_client_identity()
         creds = grpc.ssl_channel_credentials(root_certificates=ca, private_key=key, certificate_chain=cert)
@@ -109,7 +109,7 @@ def _tls_channel(target: str):
     ca = os.environ.get("THEIA_COM_TLS_CA")          # a dev box with `theia manifest` certs
     if ca and Path(ca).is_file():
         return grpc.secure_channel(target, grpc.ssl_channel_credentials(Path(ca).read_bytes()))
-    raise RuntimeError("no fleet PKI (GS_PKI_DIR) and no THEIA_COM_TLS_CA: refusing a plaintext channel to a rig "
+    raise RuntimeError("no client key of the ground station's own (GS_OWN_DIR) and no THEIA_COM_TLS_CA: refusing a plaintext channel to a rig "
                        "(GS_COM_INSECURE=1 for a debug rig)")
 
 
