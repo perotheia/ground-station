@@ -182,3 +182,8 @@ def test_vaultctl_tool_add_and_people(fleets, monkeypatch, capsys):
     shown = {s["fleet"]: s for s in map(json.loads, capsys.readouterr().out.splitlines())}
     assert (shown["dev"]["kind"], shown["dev"]["tools"], shown["prod"]["tools"]) == ("development", 1, 0)
     assert vaultctl.main(["tool-remove", "dev", "builder"]) == 0
+
+
+def test_tool_remove_in_a_fleet_that_is_not_says_so(vault):
+    with pytest.raises(Refused, match="no fleet 'nowhere'"):
+        signer.tool_remove("nowhere", "builder")

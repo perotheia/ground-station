@@ -669,7 +669,10 @@ def tool_remove(fleet: str, name: str) -> dict:
     try:
         p = people.remove(fleet, name, tool=True)
     except Refused as e:
-        store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
+        try:
+            store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
+        except Refused:
+            pass                                   # no such fleet: the refusal's own reason is what is said
         raise
     store.log(fleet, what, AT_THE_HOST, True, tool=name)
     return p
