@@ -112,7 +112,7 @@ services:
   # itself (vault/gs_vault/signer.py); the fleet owner's deeds are `docker compose exec gs-vault vaultctl ...`
   # at this host. Neither GS_VAULT_PATH nor the user may be given to another service
   # (api/tests/test_web_door.py checks this file).
-  #   GS_VAULT_PATH    the vault's host directory: 0700, owned by GS_VAULT_UID, on no shared disk
+  #   GS_VAULT_PATH    the vault on this host: /security-vault, made by root, 0700, owned by GS_VAULT_UID
   #   GS_WEB_TLS_PATH  where `vaultctl web-cert` writes the page's key and certificate, per fleet; gs-web reads it
   #   GS_VAULT_UID     the vault's user (a number; default 10501)
   gs-vault:
@@ -149,8 +149,9 @@ services:
         COLONY_API_UID: "${COLONY_API_UID:-10503}"
     container_name: colony-api
     restart: unless-stopped   # the station comes back after a reboot of its host
-    # a user of its own: not root, and never the vault's. The ssh key file (0400) and the journal's volume
-    # belong to it; an existing station gives them to it by the guide's written step, nothing does it by itself.
+    # a user of its own: not root, and never the vault's. The fleet's ssh key (one file, 0400, no copy) and
+    # the journal's volume belong to it; an existing station gives them to it by the guide's written step,
+    # nothing does it by itself.
     user: "${COLONY_API_UID:-10503}:${COLONY_API_UID:-10503}"
     volumes:
       - "${COLONY_DIR:-../colony}:/colony:ro"          # playbooks + bin/colony
