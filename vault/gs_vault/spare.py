@@ -9,13 +9,14 @@ This file alone knows where the spare vault is. The signer (signer.py, app.py) n
 signer's container never has that folder mounted: nothing that serves a request can open the spare.
 
     <spare>/<fleet>/release-spare.key, .pub     the spare key (0400) and its public half
-    <spare>/<fleet>/made.json                   when, and whether on a disk of its own
+    <spare>/<fleet>/made.json                   when, and whether on a disk of its own; written LAST
     <vault>/<fleet>/release/spare.pub           the public half, in the vault
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
@@ -36,16 +37,33 @@ def _dev(path: Path) -> int:
     return os.stat(path).st_dev
 
 
-def _whole_disks(name: str, sys_root: Path) -> set[str]:
-    """The whole disks under a block device: a partition's disk, the disks under a volume or a mirror."""
+NOT_A_DISK = re.compile(r"(ram|zram|nbd|rbd|drbd)\d+")    # in memory, or over a network: where it lies cannot be told
+DEPTH = 8                                                 # a loop on a volume on a loop ...: followed so far
+
+
+def _whole_disks(name: str, sys_root: Path, mountinfo: Path, depth: int = 0) -> set[str]:
+    """The whole disks under a block device: a partition's disk, the disks under a volume or a mirror, and
+    for a loop device (a file mounted as a disk) the disks its FILE lies on. Empty when it cannot be told:
+    then the caller refuses. A device made of several is known only when each of them is."""
     link = sys_root / "class" / "block" / name
-    if not link.exists():
+    if not link.exists() or depth > DEPTH or NOT_A_DISK.fullmatch(name):
         return set()
     real = link.resolve()
+    if (real / "partition").exists():                    # a partition, also of a loop device: as its disk
+        return _whole_disks(real.parent.name, sys_root, mountinfo, depth + 1)
     slaves = sorted(s.name for s in (real / "slaves").iterdir()) if (real / "slaves").is_dir() else []
     if slaves:
-        return set().union(*(_whole_disks(s, sys_root) for s in slaves))
-    return {real.parent.name if (real / "partition").exists() else real.name}
+        under = [_whole_disks(s, sys_root, mountinfo, depth + 1) for s in slaves]
+        return set().union(*under) if all(under) else set()
+    if (real / "loop").is_dir() or re.fullmatch(r"loop\d+", name):
+        # a file as a disk: it is lost with the disk the file lies on. No file to read (the loop is not set
+        # up, or the file is outside what this run sees, as from inside a container): it cannot be told
+        try:
+            backing = Path((real / "loop" / "backing_file").read_text().strip().removesuffix(" (deleted)"))
+            return disks_of(backing.parent, sys_root, mountinfo, depth + 1) if backing.is_file() else set()
+        except OSError:
+            return set()
+    return {real.name}
 
 
 def _mount_source(path: Path, mountinfo: Path) -> str:
@@ -62,13 +80,14 @@ def _mount_source(path: Path, mountinfo: Path) -> str:
     return source
 
 
-def disks_of(path: Path, sys_root: Path = Path("/sys"), mountinfo: Path = Path("/proc/self/mountinfo")) -> set[str]:
+def disks_of(path: Path, sys_root: Path = Path("/sys"), mountinfo: Path = Path("/proc/self/mountinfo"),
+             depth: int = 0) -> set[str]:
     """The whole disks a folder lies on; empty when that cannot be told (a file system kept in memory, a
     network place, a system without these lists)."""
     dev = _dev(path)
     link = sys_root / "dev" / "block" / f"{os.major(dev)}:{os.minor(dev)}"
     if link.exists():
-        return _whole_disks(link.resolve().name, sys_root)
+        return _whole_disks(link.resolve().name, sys_root, mountinfo, depth)
     try:                    # a file system that shows no device number of its own (btrfs): by its mount
         source = _mount_source(path, mountinfo)
     except OSError:
@@ -81,7 +100,7 @@ def disks_of(path: Path, sys_root: Path = Path("/sys"), mountinfo: Path = Path("
             f = dm / "dm" / "name"
             if f.is_file() and f.read_text().strip() == os.path.basename(source):
                 name = dm.name
-    return _whole_disks(name, sys_root)
+    return _whole_disks(name, sys_root, mountinfo, depth)
 
 
 def same_disk(vault: Path, spare: Path) -> str:
@@ -94,6 +113,11 @@ def same_disk(vault: Path, spare: Path) -> str:
     if a & b:
         return f"it is on the same disk as the security vault ({', '.join(sorted(a & b))})"
     return ""
+
+
+# What a run that stopped can have left in a fleet's folder. made.json is NOT among them: it is written last,
+# so a folder that has it is whole and is never touched.
+HALF_MADE = {"release-spare.key", "release-spare.pub", "release-spare.pub.new", "made.json.new"}
 
 
 def _place(fleet: str) -> Path:
@@ -125,8 +149,10 @@ def make(fleet: str, emulated: bool = False) -> dict:
             raise Refused(f"the fleet {fleet!r} has a spare release key already (vaultctl release-key {fleet} "
                           "--spare shows its public half); a second spare is not made", 409)
         d = _place(fleet)
-        if d.exists():
-            raise Refused(f"the spare vault holds a folder for {fleet!r} already ({d}); nothing is written over", 409)
+        if d.exists() and (not d.is_dir() or {p.name for p in d.iterdir()} - HALF_MADE):
+            raise Refused(f"the spare vault holds a folder for {fleet!r} already ({d}), which the vault does not "
+                          "know; nothing is written over. If it is from another vault, it is not this fleet's "
+                          "spare: mount an empty spare vault", 409)
         why = same_disk(store.root(), spare_root())
         if why and not emulated:
             raise Refused(f"the spare vault is no spare: {why}. A spare lies on another disk, which is put away "
@@ -146,18 +172,26 @@ def make(fleet: str, emulated: bool = False) -> dict:
         private, public = certs.new_release_key_files()
     checksum = certs.key_checksum(serialization.load_pem_public_key(public))
     made = store.now().isoformat(timespec="seconds")
-    d.mkdir(mode=0o700)
+    if d.exists():
+        # A run that stopped before its end left a key that was never the fleet's: its public half did not
+        # reach the vault (checked above) and its folder has no made.json. It is removed and made anew.
+        for p in d.iterdir():
+            p.unlink()
+        store.log(fleet, what + ": a half-made folder from a run that stopped is made anew", AT_THE_HOST, True)
+    d.mkdir(mode=0o700, exist_ok=True)
     store.write_private(d / "release-spare.key", private)
     os.chmod(d / "release-spare.key", 0o400)
     store.write_atomic(d / "release-spare.pub", public, 0o644)
-    store.write_atomic(d / "made.json", (json.dumps({"fleet": fleet, "made": made, "key_sha256": checksum,
-                                                     "emulated": emulated}, sort_keys=True) + "\n").encode(), 0o644)
     store.sync_dir(d)
     store.sync_dir(d.parent)
     # only now the public half comes into the vault: a spare that is named there exists on its disk
     store.write_atomic(release / "spare.pub", public, 0o644)
     store.sync_dir(release)
     store.set_state(fleet, spare="emulated" if emulated else "made", spare_made=made)
+    # and last of all the note that says this folder is whole: a folder without it is a run that stopped
+    store.write_atomic(d / "made.json", (json.dumps({"fleet": fleet, "made": made, "key_sha256": checksum,
+                                                     "emulated": emulated}, sort_keys=True) + "\n").encode(), 0o644)
+    store.sync_dir(d)
     store.log(fleet, what, AT_THE_HOST, True, key_sha256=checksum, emulated=emulated)
     return {"fleet": fleet, "public_key_pem": public.decode(), "key_sha256": checksum, "emulated": emulated,
             "place": str(d)}

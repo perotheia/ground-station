@@ -136,6 +136,10 @@ sudo umount /mnt/spare                               # and the disk goes where t
 #    when it cannot tell the disks apart. On a station for trying things only, `spare-make main --emulated`
 #    makes it there all the same, and the fleet then says "spare: emulated" in `vaultctl fleets`, at every
 #    start of gs-api and with the release key's public halves. A spare is made once and never written over.
+#    A disk-image FILE mounted as a disk counts as the disk the file lies on; a disk in memory or over a
+#    network, and a file the run cannot see (the image's file, from inside the container), cannot be told
+#    and is refused. If the run stops half-way (the disk full, pulled out), run it again: a folder without
+#    its last note (made.json) was never the fleet's spare and is made anew.
 publish() { docker exec -i gs-api python -c "
 import boto3, os, sys
 s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['MINIO_USER'],

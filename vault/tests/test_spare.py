@@ -265,3 +265,97 @@ def test_no_service_of_the_station_has_the_spare_vault():
     assert not lines, lines
     env = [x for x in (REPO / ".env.example").read_text().splitlines() if "spare" in x.lower() and not x.startswith("#")]
     assert not env, env
+
+
+def test_a_file_mounted_as_a_disk_lies_on_its_files_disk_and_memory_or_a_network_is_no_disk(tmp_path, monkeypatch):
+    """theia's finding: a disk-image file on the vault's own disk, mounted through a loop device, is not
+    another disk. A loop device is followed to the disks its file lies on; what is kept in memory or comes
+    over a network cannot be told and is refused by the caller."""
+    sysr = _sys(tmp_path)
+
+    def device(name: str, major: int, minor: int, disk: str | None = None, backing: str | None = None, under=()):
+        real = sysr / "devices" / "block" / (f"{disk}/{name}" if disk else name)
+        real.mkdir(parents=True)
+        if disk:
+            (real / "partition").write_text("1\n")
+        (sysr / "class" / "block" / name).symlink_to(real)
+        (sysr / "dev" / "block" / f"{major}:{minor}").symlink_to(real)
+        if backing is not None:
+            (real / "loop").mkdir()
+            (real / "loop" / "backing_file").write_text(backing + "\n")
+        if under:
+            (real / "slaves").mkdir()
+            for u in under:
+                (real / "slaves" / u).symlink_to(sysr / "class" / "block" / u)
+        return os.makedev(major, minor)
+
+    folders = {}
+
+    def folder(name: str, dev: int) -> Path:
+        d = tmp_path / name
+        d.mkdir()
+        (d / "disk.img").write_bytes(b"")
+        folders[str(d)] = dev
+        return d
+    on_sda = folder("on-sda", os.makedev(8, 2))
+    loop0 = device("loop0", 7, 0, backing=str(on_sda / "disk.img"))
+    on_loop0 = folder("on-loop0", loop0)
+    loop3 = device("loop3", 7, 3, backing=str(on_loop0 / "disk.img"))                  # a loop on a loop
+    loop1 = device("loop1", 7, 1)                                                      # not set up: no file
+    loop2 = device("loop2", 7, 2, backing=str(tmp_path / "not-in-this-run" / "disk.img"))  # as from inside a container
+    loop5 = device("loop5", 7, 5, backing=str(on_sda / "disk.img") + " (deleted)")
+    part = device("loop0p1", 259, 5, disk="loop0")
+    volume = device("dm-1", 253, 1, under=["loop0"])
+    mixed = device("dm-2", 253, 2, under=["sdb1", "ram0"]) if device("ram0", 1, 0) is not None else None
+    on_loop4 = folder("on-loop4", os.makedev(7, 4))
+    loop4 = device("loop4", 7, 4, backing=str(on_loop4 / "disk.img"))                  # a ring: its file lies on itself
+    memory = [device("zram0", 252, 0), os.makedev(1, 0), device("nbd0", 43, 0), device("rbd0", 251, 0)]
+    here = tmp_path / "the-spare-vault"
+    here.mkdir()
+    monkeypatch.setattr(spare, "_dev", lambda p: folders[str(p)])
+    for dev, disks in [(loop0, {"sda"}), (loop3, {"sda"}), (part, {"sda"}), (volume, {"sda"}), (loop5, {"sda"}),
+                       (loop1, set()), (loop2, set()), (loop4, set()), (mixed, set()), *[(m, set()) for m in memory]]:
+        folders[str(here)] = dev
+        assert spare.disks_of(here, sysr, tmp_path / "no-mounts") == disks, (os.major(dev), os.minor(dev))
+    # and so the command: a spare vault in a file on the vault's own disk is refused, by the disk's name
+    vault_dir = tmp_path / "the-vault"
+    vault_dir.mkdir()
+    folders[str(vault_dir)], folders[str(here)] = os.makedev(8, 1), loop0
+    monkeypatch.setattr(spare, "disks_of", lambda p, *a, d=spare.disks_of: d(p, sysr, tmp_path / "no-mounts", *a[2:]))
+    assert "same disk as the security vault (sda)" in spare.same_disk(vault_dir, here)
+    folders[str(here)] = loop2
+    assert "cannot be told which disk it lies on" in spare.same_disk(vault_dir, here)
+    folders[str(here)] = os.makedev(8, 17)
+    assert spare.same_disk(vault_dir, here) == ""
+
+
+def test_a_run_that_stopped_half_way_is_made_anew_and_a_whole_folder_is_never_touched(place, vault, capsys, monkeypatch):
+    """theia: made.json is written last. A folder without it, when the vault has no spare for the fleet, is
+    a run that stopped; its key was never the fleet's."""
+    real = store.write_atomic
+
+    def stops(path, data, mode=0o600):
+        if Path(path).name == "spare.pub":
+            raise OSError("the run stops here")
+        return real(path, data, mode)
+    monkeypatch.setattr(store, "write_atomic", stops)
+    with pytest.raises(OSError):
+        spare.make("a")
+    monkeypatch.setattr(store, "write_atomic", real)
+    assert _tree(place) == ["a", "a/release-spare.key", "a/release-spare.pub"]       # no made.json
+    assert signer.release_public_key("a")["spare"] == "none" and not (vault / "a" / "release" / "spare.pub").exists()
+    left = (place / "a" / "release-spare.key").read_bytes()
+    assert vaultctl.main(["spare-make", "a"]) == 0
+    out = capsys.readouterr().out
+    assert _tree(place) == ["a", "a/made.json", "a/release-spare.key", "a/release-spare.pub"]
+    assert (place / "a" / "release-spare.key").read_bytes() != left
+    assert out == (place / "a" / "release-spare.pub").read_text() == signer.release_public_key("a")["spare_public_key_pem"]
+    assert [r["what"] for r in store.log_lines("a")][-2:] == [
+        "the spare release key: a half-made folder from a run that stopped is made anew", "the spare release key"]
+    # a folder without the note but with something else in it is not ours to remove
+    signer.fleet_new("b")
+    (place / "b").mkdir(mode=0o700)
+    (place / "b" / "release-spare.key").write_text("x")
+    (place / "b" / "notes.txt").write_text("someone's")
+    assert vaultctl.main(["spare-make", "b"]) != 0 and "nothing is written over" in capsys.readouterr().err
+    assert _tree(place / "b") == ["notes.txt", "release-spare.key"]
