@@ -274,8 +274,8 @@ def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int | None, e
           extra_ips: tuple[str, ...] = (), server_only: bool = False) -> dict:
     """Sign one request with the fleet's CA. The subject is the signer's own (never copied from the request):
     the name, the organisation, and the role. A door's certificate is a server's only; a person's is a
-    caller's only (a person serves nothing, so their certificate cannot stand in for a server); a board is
-    both (com serves, and calls). `days=None`: no end (the date X.509 has for it, RFC 5280 4.1.2.5): a
+    caller's only (a person serves nothing, so their certificate cannot stand in for a server), and so is a
+    station's (it calls the page to provision, and serves nothing); a board is both (com serves, and calls). `days=None`: no end (the date X.509 has for it, RFC 5280 4.1.2.5): a
     board's certificate lasts the board's life, and what puts a board out is the register."""
     if role not in ROLES:
         raise Refused(f"role must be one of {ROLES}", 422)
@@ -287,7 +287,7 @@ def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int | None, e
                          x509.NameAttribute(NameOID.ORGANIZATION_NAME, ORG),
                          x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, role)])
     usage = ([ExtendedKeyUsageOID.SERVER_AUTH] if server_only
-             else [ExtendedKeyUsageOID.CLIENT_AUTH] if role in PERSON_ROLES
+             else [ExtendedKeyUsageOID.CLIENT_AUTH] if role in PERSON_ROLES + ("station",)
              else [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH])
     cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(ca_cert.subject).public_key(pub)
             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))

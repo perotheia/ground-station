@@ -197,3 +197,13 @@ def test_the_check_before_a_play_gives_nothing(station):
     assert signer.run_check("a", **run)["units"] == ["car-1"] and "unit" not in signer.run_check("a", **run)
     ask(run, "car-1")
     assert signer.run_check("a", unit="car-1", **run)["known"] is True
+
+
+def test_a_stations_certificate_is_a_callers_only(station):
+    """A station calls the page and serves nothing: its certificate cannot stand in for a server (found on the
+    host in part C: it was client and server, as a service's)."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    _, cert = station
+    c = x509.load_pem_x509_certificate(cert.encode())
+    assert list(c.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.CLIENT_AUTH]

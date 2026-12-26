@@ -147,6 +147,10 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    and here, with that request (a public file) brought over:
 #      dc exec -T gs-vault vaultctl cert main <station-name> --role station < <station-name>.csr > <station-name>.crt
 #    back at the station:  tools/station.py take-cert < <station-name>.crt   (it lasts 90 days; then the same again)
+#    take-cert keeps it only for the station's own key and the role station; it does not check who issued it or
+#    its end date: the ground station checks those at every call.
+#    A fleet moved in from before has a CA without the fleet's name in it: its stations say the fleet with
+#    THEIA_FLEET=<fleet> for `run` and `provision` (a CA made by fleet-new carries the name).
 #    A station's name is its own: not a unit's, not a listed person's. Struck (vaultctl strike), it provisions
 #    nothing from the next call on. For each board, at the station (the page's Add device shows the line):
 #      GS=https://<this host in the fleet zone>:8088 tools/station.py provision <unit> <address> --worker <who>
@@ -258,11 +262,18 @@ move --units /run/units.json            # read it; then:
 move --units /run/units.json --yes
 # 3. the same CA is now the fleet "main" of the vault. gs-api's own client key is a service's key, not the
 #    fleet's: it goes to gs-api's own folder. The page gets its certificate in the new place.
-sudo install -d -m 0700 -o 10502 -g 10502 ~/fleet/secrets/gs-own/main && sudo mv ~/fleet/secrets/fleet-ca/gs-client.key \
-  ~/fleet/secrets/fleet-ca/gs-client.crt ~/fleet/secrets/gs-own/main/ && sudo chown -R 10502:10502 ~/fleet/secrets/gs-own
+sudo install -d -m 0700 -o 10502 -g 10502 ~/fleet/secrets/gs-own/main
+#    when the old CA folder has gs-api's client files (gs-client.key and .crt; a station that served a board's com):
+sudo mv ~/fleet/secrets/fleet-ca/gs-client.key ~/fleet/secrets/fleet-ca/gs-client.crt ~/fleet/secrets/gs-own/main/ \
+  && sudo chown -R 10502:10502 ~/fleet/secrets/gs-own
+#    when it has none, the fleet owner makes gs-api's first one, as in step 3:
+dc exec -T gs-api python -m gs_api.hostpki csr main | dc exec -T gs-vault vaultctl cert main fleet-gs --role gs \
+  | dc exec -T gs-api python -m gs_api.hostpki take-cert main
 dc exec gs-vault vaultctl web-cert main --ip $TS_IP && dc up -d --build
 # 4. run the checks below. The fleet's keys are now in TWO places, and the station says so at every start and
 #    in `vaultctl fleets`. Up to here the way back is the code from before on the old files.
+#    From the update on, a board is provisioned only by a station's run (step 3, STATIONS): the host's key no
+#    longer buys a board's certificate. Make a station before the next board comes in.
 # 5. the second deed removes the old private files (the public ones stay). After it there is NO way back.
 #    It refuses when an old place holds no key of this fleet (another folder, another key): nothing is removed then.
 move --finish
