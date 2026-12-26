@@ -186,3 +186,113 @@ def test_at_the_hosts_door_a_new_person_and_a_board_are_signed(signer):
     assert _sign(signer, "unit-0001", "rig").status_code == 200
     # a name alone, without the page's mark, narrows nothing and widens nothing
     assert _sign(signer, "unit-0002", "rig", headers={**KEY, "X-GS-Caller": "alice"}).status_code == 200
+
+
+# ── no certificate that could stand in for a server of the ground station ────────────────────────────────
+
+def test_a_persons_certificate_is_a_callers_only(signer):
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    crt = x509.load_pem_x509_certificate(_sign(signer, "alice", "operator").json()["cert_pem"].encode())
+    assert list(crt.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.CLIENT_AUTH]
+    board = x509.load_pem_x509_certificate(_sign(signer, "unit-0001", "rig").json()["cert_pem"].encode())
+    assert set(board.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == {
+        ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH}        # com serves and calls
+
+
+@pytest.mark.parametrize("role", ["rig", "operator"])
+@pytest.mark.parametrize("name", ["gs-web", "GS-Web", "localhost", "LocalHost", "x.localhost", "docker.mender.io",
+                                  "updates.example.test", "also.example.test"])
+def test_the_names_of_the_stations_servers_are_given_to_nobody(signer, monkeypatch, role, name):
+    monkeypatch.setenv("MENDER_SERVER", "https://updates.example.test:443")
+    monkeypatch.setenv("GS_RESERVED_NAMES", "also.example.test, more.example.test")
+    r = _sign(signer, name, role)
+    assert r.status_code == 403, r.text
+    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == 0
+
+
+@pytest.mark.parametrize("role", ["rig", "operator"])
+def test_what_the_page_answers_by_is_given_to_nobody(signer, role):
+    """Every name and address given to web-cert is reserved from then on, for every role."""
+    from gs_api import hostpki
+    assert _sign(signer, "gs.example.test", role).status_code == 200      # before the page has it: an ordinary name
+    hostpki.make_web_cert(["gs.example.test"], ["192.0.2.10", "127.0.0.1"])
+    for name in ("gs.example.test", "GS.Example.Test", "192.0.2.10", "127.0.0.1"):
+        assert _sign(signer, name, role).status_code == 403, name
+    assert _sign(signer, "other.example.test", role).status_code == 200
+
+
+@pytest.mark.parametrize("role", ["rig", "operator"])
+@pytest.mark.parametrize("name", ["fleet-gs.", "fleet.theia.", "gs-web.", "localhost.", "unit-0001.", "a..b"])
+def test_a_name_with_a_dot_at_the_end_or_an_empty_label_is_refused(signer, role, name):
+    r = _sign(signer, name, role)
+    assert r.status_code in (403, 422), r.text
+    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == 0
+
+
+def test_the_host_command_gives_a_servers_name_to_nobody_either(signer):
+    from gs_api import hostpki
+    hostpki.make_web_cert(["gs.example.test"], [])
+    for role, name in (("station", "gs-web"), ("gs", "gs-web"), ("station", "localhost"), ("station", "gs.example.test"),
+                       ("station", "fleet-gs"), ("station", "station-01.")):
+        with pytest.raises(SystemExit):
+            hostpki.sign_host_role(role, name, _csr(name.rstrip(".")))
+    assert "BEGIN CERTIFICATE" in hostpki.sign_host_role("gs", "fleet-gs", _csr("fleet-gs"))   # its own name, its own role
+    with pytest.raises(SystemExit):
+        hostpki.make_web_cert(["gs.example.test."], [])
+
+
+def _handshake(tmp_path, signer, name: str, role: str) -> None:
+    """Serve TLS on loopback with the certificate the signer gives `name` for `role`; a client that trusts the
+    fleet CA connects and checks the name. Raises what the client raises."""
+    import socket
+    import ssl
+    import threading
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(key, hashes.SHA256()))
+    r = signer.post("/api/pki/sign", headers=KEY, json={
+        "device_id": name, "role": role, "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode()}).json()
+    d = tmp_path / f"{role}-{name}"
+    d.mkdir()
+    (d / "key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                              serialization.NoEncryption()))
+    (d / "crt").write_text(r["cert_pem"])
+    (d / "ca").write_text(r["ca_pem"])
+    server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    server.load_cert_chain(d / "crt", d / "key")
+    lsock = socket.socket()
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(1)
+
+    def serve():
+        try:
+            conn, _ = lsock.accept()
+            with server.wrap_socket(conn, server_side=True) as s:
+                s.recv(1)
+        except (ssl.SSLError, OSError):
+            pass
+
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    try:
+        client = ssl.create_default_context(cafile=str(d / "ca"))
+        with socket.create_connection(lsock.getsockname(), timeout=10) as raw:
+            with client.wrap_socket(raw, server_hostname=name) as s:
+                s.sendall(b"x")
+    finally:
+        t.join(timeout=10)
+        lsock.close()
+
+
+def test_a_persons_certificate_cannot_serve(signer, tmp_path):
+    """Whoever holds an operator's certificate cannot stand in for a server: a client that checks the fleet CA
+    and the name refuses it. A board's certificate serves (com does), which shows the check sees the difference."""
+    import ssl
+    with pytest.raises(ssl.SSLCertVerificationError):
+        _handshake(tmp_path, signer, "alice", "operator")
+    _handshake(tmp_path, signer, "unit-0001", "rig")

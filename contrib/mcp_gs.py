@@ -38,7 +38,7 @@ _spec.loader.exec_module(_gs_tool)
 
 GS_API = os.environ.get("GS_API", "https://localhost:8088").rstrip("/")
 GS_TLS = _gs_tool.door_tls(GS_API)
-GS_API_KEY = "" if GS_TLS else _gs_tool.host_key()   # the key is the host's: never through the page's door
+GS_API_KEY = _gs_tool.key_for(GS_API, _gs_tool.host_key())   # the key is the host's: only to its own loopback
 
 mcp = FastMCP("theia-ground-station")
 

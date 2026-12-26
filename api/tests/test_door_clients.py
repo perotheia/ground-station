@@ -88,6 +88,25 @@ def test_at_the_page_the_tool_shows_the_certificate_and_never_the_key(no_door_en
     assert isinstance(gs.door_tls("https://gs.example.test:8088"), ssl.SSLContext)
 
 
+@pytest.mark.parametrize("base", ["http://127.0.0.1:8090", "http://localhost:8090", "http://[::1]:8090"])
+def test_the_key_goes_to_the_hosts_own_loopback(no_door_env, base):
+    gs = _gs_tool()
+    assert gs.key_for(base, "the-hosts-key") == "the-hosts-key" and gs.GS(base, "the-hosts-key").key == "the-hosts-key"
+
+
+@pytest.mark.parametrize("base", ["http://192.0.2.10:8090", "http://gs.example.test:8088", "http://127.0.0.1.example.test:8090",
+                                  "http://localhost.example.test", "ftp://127.0.0.1:8090"])
+def test_the_key_is_never_sent_over_a_network(no_door_env, monkeypatch, base):
+    """Plain http to another address: refused before anything is sent."""
+    gs = _gs_tool()
+    sent: list = []
+    monkeypatch.setattr(gs.urllib.request, "urlopen", lambda *a, **k: sent.append(a))
+    with pytest.raises(SystemExit) as e:
+        gs.GS(base, "the-hosts-key")
+    assert "not sent over a network" in str(e.value) and sent == []
+    assert gs.GS(base, "").key == ""            # without a key the address may be called (a station from before this)
+
+
 def test_the_hosts_key_comes_from_its_file(no_door_env, tmp_path, monkeypatch):
     gs = _gs_tool()
     f = tmp_path / "key"
@@ -114,7 +133,7 @@ def test_the_tools_default_is_the_page_and_the_mcp_server_follows_the_same_rule(
     mcp = (REPO / "contrib" / "mcp_gs.py").read_text()
     assert 'os.environ.get("GS_API", "https://localhost:8088")' in mcp
     assert "_gs_tool.door_tls(GS_API)" in mcp and "context=GS_TLS" in mcp
-    assert 'GS_API_KEY = "" if GS_TLS else _gs_tool.host_key()' in mcp
+    assert "GS_API_KEY = _gs_tool.key_for(GS_API, _gs_tool.host_key())" in mcp
 
 
 # ── tools/operator-cert.sh ────────────────────────────────────────────────────────────────────────────────

@@ -33,13 +33,50 @@ NETWORK_ROLES = ("rig", "operator")   # what a request may ask. operator: a pers
 HOST_ROLES = ("gs", "station")        # made at the host only (issue()), never by the route
 _ROLES = NETWORK_ROLES + HOST_ROLES
 GS_NAME = "fleet-gs"                  # the ground station's own name in its certificate
+WEB_NAME = "gs-web"                   # the page's own name in its certificate (hostpki web-cert)
 FLEET_DNS = "fleet.theia"
+UPDATE_SERVER = "docker.mender.io"    # the update server's gateway, by its usual name
+
+
+def well_formed(name: str) -> bool:
+    """Letters, digits, . _ - ; no dot at the end and no empty label: `name.` is the same DNS name as `name`,
+    so a trailing dot would walk past every reserved name."""
+    return bool(_ID_RE.match(name)) and not name.endswith(".") and ".." not in name
+
+
+def _page_names() -> set[str]:
+    """Every name and address the page's certificate answers by today (what was given to hostpki web-cert)."""
+    try:
+        from cryptography import x509
+        crt = x509.load_pem_x509_certificate((Path(os.environ.get("GS_PKI_DIR", "")) / "web" / "web.crt").read_bytes())
+        san = crt.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        return ({n.lower() for n in san.get_values_for_type(x509.DNSName)}
+                | {str(a) for a in san.get_values_for_type(x509.IPAddress)})
+    except Exception:  # noqa: BLE001  (no page certificate yet, or GS_PKI_DIR unset: nothing to add)
+        return set()
+
+
+def _server_names() -> set[str]:
+    """Names of servers of the ground station that are not the fleet CA's to give: this host, and the update
+    server (its usual name, the names this station is configured with, and GS_RESERVED_NAMES, comma-separated)."""
+    from urllib.parse import urlparse
+    names = {"localhost", UPDATE_SERVER}
+    for var in ("MENDER_SERVER", "MENDER_SERVER_HOST"):
+        v = os.environ.get(var, "").strip()
+        if v:
+            names.add((urlparse(v).hostname or v) if "://" in v else v)
+    names |= {x.strip() for x in os.environ.get("GS_RESERVED_NAMES", "").split(",") if x.strip()}
+    return {n.lower() for n in names}
 
 
 def reserved_name(device_id: str) -> bool:
-    """A name that no unit and no person may carry: the ground station's own, and the fleet's DNS names."""
-    n = device_id.lower()
-    return n == GS_NAME or n == FLEET_DNS or n.endswith("." + FLEET_DNS)
+    """A name that no unit and no person may carry, whatever the role: the ground station's own, the fleet's
+    DNS names, the page's own name and every name and address its certificate answers by, this host, and the
+    update server. A certificate with such a name could stand in for one of them towards a tool that checks
+    against the fleet CA."""
+    n = device_id.lower().rstrip(".")
+    return (n in (GS_NAME, WEB_NAME, FLEET_DNS) or n.endswith("." + FLEET_DNS) or n.endswith(".localhost")
+            or n in _server_names() or n in _page_names())
 
 
 def _dir() -> Path:
@@ -141,8 +178,9 @@ def issue(req: SignRequest, *, extra_dns: tuple[str, ...] = (), extra_ips: tuple
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, rsa
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
-    if not _ID_RE.match(req.device_id):
-        raise HTTPException(status_code=422, detail="device_id: letters, digits, . _ - (max 63)")
+    if not well_formed(req.device_id):
+        raise HTTPException(status_code=422, detail="device_id: letters, digits, . _ - (max 63), no dot at "
+                                                    "the end and no empty label")
     if req.role not in _ROLES:
         raise HTTPException(status_code=422, detail=f"role must be one of {_ROLES}")
     try:
@@ -180,8 +218,11 @@ def issue(req: SignRequest, *, extra_dns: tuple[str, ...] = (), extra_ips: tuple
                                          crl_sign=False, content_commitment=False, data_encipherment=False,
                                          key_agreement=True, encipher_only=False, decipher_only=False),
                            critical=True)
+            # a door's certificate is a server's only; a person's is a caller's only (a person serves nothing,
+            # so their certificate cannot stand in for a server); a board is both (com serves, and calls)
             .add_extension(x509.ExtendedKeyUsage(
                 [ExtendedKeyUsageOID.SERVER_AUTH] if server_only
+                else [ExtendedKeyUsageOID.CLIENT_AUTH] if req.role == "operator"
                 else [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .add_extension(x509.SubjectAlternativeName([
                 x509.UniformResourceIdentifier(f"theia:{req.role}:{req.device_id}"),

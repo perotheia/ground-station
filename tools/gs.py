@@ -9,7 +9,8 @@ The ground station has two doors, and the address says which one this call takes
   https://<gs>:<port>      the people's door (the page's port). You show an operator's certificate of the
                            fleet (tools/operator-cert.sh); no key is sent, and a key would change nothing.
   http://127.0.0.1:<port>  the host's door, on the ground station's own host only. It asks for X-GS-Key
-                           ($GS_API_KEY), which is a secret of that host and never leaves it.
+                           (the file $GS_API_KEY_FILE names), a secret of that host that never leaves it:
+                           this tool refuses to send it to any address but the host's own loopback.
 
 This is NOT colony. colony does the factory runtime+services install. The USER
 installs + updates software, via the web UI or this script (or the MCP in contrib/).
@@ -75,11 +76,31 @@ def host_key() -> str:
     return os.environ.get("GS_API_KEY", "")
 
 
+def is_host_door(base: str) -> bool:
+    """True when `base` is plain http on this machine's own loopback: the only place the host's key goes."""
+    from urllib.parse import urlparse
+    u = urlparse(base)
+    return u.scheme.lower() == "http" and (u.hostname or "").lower() in ("127.0.0.1", "localhost", "::1")
+
+
+def key_for(base: str, key: str) -> str:
+    """The key this call may carry to `base`. The key is a secret of the ground station's host:
+    at the page (https) it is not sent; at the host's door (http on loopback) it is; to any other address
+    it is REFUSED, because plain http over a network would show it to whoever listens."""
+    if not key or base.lower().startswith("https://"):
+        return ""
+    if is_host_door(base):
+        return key
+    raise SystemExit(f"gs: {base} is neither the page (https://) nor the host's door (http://127.0.0.1:<port>): "
+                     "the host's key is not sent over a network. Unset GS_API_KEY_FILE / GS_API_KEY to call "
+                     "this address without it.")
+
+
 class GS:
     def __init__(self, base: str, key: str = ""):
         self.base = base.rstrip("/")
         self.tls = door_tls(self.base)
-        self.key = "" if self.tls else key      # the key is the host's: it is never sent through the page's door
+        self.key = key_for(self.base, key)      # the key is the host's: only to the host's own loopback
 
     def _req(self, method: str, path: str, body: dict | None = None) -> dict:
         url = f"{self.base}/api{path}"

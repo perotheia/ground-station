@@ -25,7 +25,7 @@ from pathlib import Path
 
 from .routers import pki
 
-WEB_NAME = "gs-web"          # the door's own name in its certificate
+WEB_NAME = pki.WEB_NAME      # the door's own name in its certificate
 WEB_FILES = ("web.key", "web.crt", "ca.crt")
 
 
@@ -43,8 +43,8 @@ def make_web_cert(names: list[str], ips: list[str], out: Path | None = None) -> 
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
     for n in names:
-        if not pki._ID_RE.match(n):
-            raise SystemExit(f"hostpki: {n!r} is not a DNS name (letters, digits, . _ -)")
+        if not pki.well_formed(n):
+            raise SystemExit(f"hostpki: {n!r} is not a DNS name (letters, digits, . _ -, no dot at the end)")
     for a in ips:
         try:
             ipaddress.ip_address(a)
@@ -71,6 +71,9 @@ def make_web_cert(names: list[str], ips: list[str], out: Path | None = None) -> 
 def sign_host_role(role: str, device_id: str, csr_pem: str) -> str:
     if role not in pki.HOST_ROLES:
         raise SystemExit(f"hostpki: sign is for the host's roles {pki.HOST_ROLES}; a unit or a person asks the route")
+    if pki.reserved_name(device_id) and not (role == "gs" and device_id.lower() == pki.GS_NAME):
+        raise SystemExit(f"hostpki: {device_id!r} is a reserved name (the page's, this host's, the update server's "
+                         "or the fleet's): no certificate carries it but the one it belongs to")
     try:
         return pki.issue(pki.SignRequest(device_id=device_id, role=role, csr_pem=csr_pem))["cert_pem"]
     except Exception as e:  # noqa: BLE001  (an HTTPException of the signer's own checks)
