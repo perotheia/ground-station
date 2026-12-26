@@ -122,12 +122,15 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    a second key of the same person (a hardware key and its spare): ... person-add main <name> --another-key < spare.pub
 #    other roles: ... person-roles main <name> --role operator --role release;  gone: ... person-remove main <name>
 #    A person who is operator AND release can sign an update and roll it out alone; whether one person holds
-#    both is the fleet owner's choice when they list them. A person listed only as release signs at this host.
+#    both is the fleet owner's choice when they list them. Whoever holds release signs from their own machine at
+#    the page's open place, POST /vault/release-signature (tools/release-sign.py does it): no certificate is
+#    asked there, only the fleet's CA to check the page, because the per-release SSH signature is the proof.
 #    BUILD TOOL, a development fleet only (Security-Model A4): a machine that builds the fleet's images may have
 #    its builds signed without a person. Its owner makes an SSH key on that machine (ssh-keygen -t ed25519, the
 #    private file 0600, in no repository and no log) and sends you the .pub file; you list it:
 dc exec -T gs-vault vaultctl tool-add main <tool-name> --role release < <the-tool's-key>.pub
-#    The tool then signs as a person does (tools/release-sign.py with THEIA_PERSON=<tool-name> and
+#    The tool then signs as a person does, from its own machine at the page's open place (tools/release-sign.py
+#    with GS_API=https://<the page>, THEIA_GS_CA=<the fleet's ca.crt>, THEIA_FLEET, THEIA_PERSON=<tool-name>,
 #    THEIA_SSH_KEY=<its key>), and the log says "release tool <tool-name>". It holds the role release and
 #    nothing else, one key, no certificate. The vault refuses a tool in a production fleet (or one of no
 #    kind), and the signer checks the kind again at each release. Whoever takes over the build machine can

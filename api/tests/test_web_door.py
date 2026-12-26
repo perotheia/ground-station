@@ -81,10 +81,10 @@ def _key_and_csr(cn: str):
             csr.public_bytes(serialization.Encoding.PEM).decode())
 
 
-def _fleet(tmp: Path, monkeypatch, name: str) -> dict:
+def _fleet(tmp: Path, monkeypatch, name: str, kind: str = "production") -> dict:
     """A fleet of the vault under tmp, the door's certificate, and one caller per role. Returns the file paths."""
     from vaulthelp import a_vault, any_cert, web_cert
-    a_vault(tmp, monkeypatch, fleets=(name,))
+    a_vault(tmp, monkeypatch, fleets=(name,), kind=kind)
     out = {"web": web_cert(["localhost"], ["127.0.0.1"], fleet=name)}
     for role, who in (("operator", "alice"), ("rig", "unit-0001"), ("gs", "fleet-gs"), ("station", "station-01")):
         key, csr = _key_and_csr(who)
@@ -104,7 +104,7 @@ def door(tmp_path_factory):
     tmp = tmp_path_factory.mktemp("door")
     mp = pytest.MonkeyPatch()
     ours = _fleet(tmp, mp, "ours")                 # the station's first fleet: who comes by the address means it
-    theirs = _fleet(tmp, mp, "another-fleet")      # a second fleet of the same station, with a page of its own
+    theirs = _fleet(tmp, mp, "another-fleet", "development")   # a second fleet of the same station, with a page of its own
     (tmp / "stub.conf").write_text(STUB_CONF)
     # a person of each fleet, listed by the fleet owner with their SSH key (kept outside the folders that the
     # containers read: ssh-keygen does not sign with a private key that others can read)
@@ -455,7 +455,8 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/rigs", "= /vault/person-certificate"]
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/rigs", "= /vault/person-certificate",
+                               "= /vault/release-signature"]
     assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
     station = serving.pop("= /_who_station")
     assert "internal;" in station and re.findall(r"proxy_pass\s+(\S+);", station) == ["http://gs-vault:8080/v1/check?roles=operator,station"]
@@ -477,6 +478,13 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 16k;",
                  'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";'):
         assert line in opened, line
+    # the second open place: the same shape, for the signer's release route, with room for a manifest
+    released = serving.pop("= /vault/release-signature")
+    assert "gs-ask-the-signer.conf" not in released and "GS_API_KEY" not in released and "gs-api" not in released
+    assert re.findall(r"proxy_pass\s+(\S+);", released) == ["http://gs-vault:8080/v1/release-signature"]
+    for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 128k;",
+                 'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";', 'proxy_set_header X-Client-Cert "";'):
+        assert line in released, line
     # everywhere else the no comes first, in the location, and before the signer is asked
     ask = [x.strip() for x in (WEB / "gs-ask-the-signer.conf").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
     assert ask[:2] == ["if ($ssl_client_verify != SUCCESS) { return 403; }", "auth_request     /_who;"]
@@ -782,3 +790,111 @@ def test_the_station_tool_provisions_through_the_real_door(door, tmp_path, monke
     monkeypatch.setenv("THEIA_GS_CA", str(d / "ca.crt"))
     status, body = _call(door, door["ours"]["station"], "/api/fleet")
     assert status == 403 and '"key"' not in body
+
+
+# ── the second open place: a release signature, for one who holds the role release (sec/G5a) ───────────────
+
+RELEASE = "/vault/release-signature"
+
+
+def _release_body(keyfile: Path, fleet: str, name: str, manifest: bytes | None = None, **over) -> dict:
+    """What tools/release-sign.py posts: the signed text, its SSH signature, the manifest (base64)."""
+    import base64
+    import hashlib
+    import secrets
+    manifest = manifest or "".join(f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  {p}\n"
+                                   for p in ("data/0000/app.tar.gz", "header.tar.gz", "version")).encode()
+    text = json.dumps({"purpose": "release-signature", "fleet": fleet, "time": int(time.time()),
+                       "nonce": secrets.token_urlsafe(18), "name": name, "artifact": "app-1.0-arm64",
+                       "manifest_sha256": hashlib.sha256(manifest).hexdigest(), **over})
+    sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(keyfile), "-n", "theia-vault-release-signature"],
+                         input=text.encode(), capture_output=True, check=True).stdout.decode()
+    return {"text": text, "signature": sig, "manifest": base64.b64encode(manifest).decode()}
+
+
+@pytest.fixture(scope="module")
+def releasers(door, tmp_path_factory):
+    """rel, a person with the role release in ours; the build tool "builder" in another-fleet (development);
+    a tool's entry written by hand into ours (production), which the vault would have refused."""
+    from gs_vault import people, signer
+    from vaulthelp import list_person, ssh_key
+    d = tmp_path_factory.mktemp("releasers")
+    rel, rel_pub = ssh_key(d / "rel")
+    list_person("ours", "rel", rel_pub, roles=("release",))
+    tool, tool_pub = ssh_key(d / "builder")
+    signer.tool_add("another-fleet", "builder", tool_pub)
+    sneak, sneak_pub = ssh_key(d / "sneak")
+    people.add("ours", "sneak", ["release"], sneak_pub, tool=True)
+    return {"rel": rel, "tool": tool, "sneak": sneak}
+
+
+def test_one_who_holds_release_has_an_update_signed_at_the_open_place_without_a_certificate(door, releasers):
+    status, answer = _send(door, "POST", RELEASE, _release_body(releasers["rel"], "ours", "rel"))
+    assert status == 200, answer
+    got = json.loads(answer)
+    assert got["fleet"] == "ours" and got["signature"] and "PRIVATE" not in answer
+    body = _release_body(releasers["rel"], "ours", "rel")
+    assert _send(door, "POST", RELEASE, body)[0] == 200
+    assert _send(door, "POST", RELEASE, body)[0] == 403                    # the same request a second time
+
+
+def test_a_build_tool_signs_at_the_open_place_in_its_development_fleet_only(door, releasers):
+    B = "another-fleet.gs.fleet.theia"
+    status, answer = _send(door, "POST", RELEASE, _release_body(releasers["tool"], "another-fleet", "builder"), sni=B)
+    assert status == 200 and json.loads(answer)["fleet"] == "another-fleet", answer
+    status, answer = _send(door, "POST", RELEASE, _release_body(releasers["sneak"], "ours", "sneak"))
+    assert status == 403 and "only in a development fleet" in answer, answer
+    # the tool's request carried into the first fleet's block (by the address) is for another fleet
+    status, answer = _send(door, "POST", RELEASE, _release_body(releasers["tool"], "another-fleet", "builder"))
+    assert status == 403 and "another fleet" in answer, answer
+
+
+def test_the_release_open_place_gives_nothing_else(door, releasers):
+    # an operator, listed, without the role release
+    status, answer = _send(door, "POST", RELEASE, _release_body(door["ours"]["ssh"], "ours", "pat"))
+    assert status == 403 and "the role release is not listed" in answer, answer
+    # a key that is not the name's
+    status, answer = _send(door, "POST", RELEASE, _release_body(releasers["tool"], "ours", "rel"))
+    assert status == 403 and "no key that is listed" in answer, answer
+    # a person's certificate request is no release request, and the other way round
+    body, _ = _request(door)
+    assert _send(door, "POST", RELEASE, body)[0] == 422
+    status, answer = _send(door, "POST", OPEN, _release_body(releasers["rel"], "ours", "rel"))
+    assert status in (403, 422) and "cert_pem" not in answer and "signature\"" not in answer, (status, answer)
+    for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+        assert _send(door, method, RELEASE)[0] == 405, method
+    assert _send(door, "POST", RELEASE, b"x" * 140000)[0] == 413
+    # a caller's own headers change nothing
+    body = _release_body(releasers["tool"], "another-fleet", "builder")
+    assert _send(door, "POST", RELEASE, body, headers={"X-GS-Fleet": "another-fleet", "X-GS-Key": DOOR_KEY})[0] == 403
+
+
+def test_release_sign_tool_signs_through_the_page_without_a_certificate(door, releasers, tmp_path):
+    """tools/release-sign.py as a build tool runs it: the page's address, the fleet's CA, its SSH key; no
+    operator's files at all. The file comes back with manifest.sig; for a tool of a production fleet it does not."""
+    import sys
+    import tarfile
+    from test_release_tool import TOOL, an_update
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "THEIA_FLEET_DIR": str(tmp_path / "none"),
+           "GS_API": f"https://127.0.0.1:{door['port']}", "THEIA_GS_CA": str(door["theirs"]["web"] / "ca.crt")}
+    f = tmp_path / "app.mender"
+    an_update(f)
+    r = subprocess.run([sys.executable, str(TOOL), str(f)], capture_output=True, text=True, timeout=120,
+                       env={**env, "THEIA_PERSON": "builder", "THEIA_FLEET": "another-fleet",
+                            "THEIA_SSH_KEY": str(releasers["tool"]), "GS_API": f"https://localhost:{door['port']}"})
+    # by the address the page is the first fleet's: the tool checks it against its own fleet's CA and stops
+    assert r.returncode != 0 and "not the fleet's page" in r.stderr, r.stderr
+    r = subprocess.run([sys.executable, str(TOOL), str(f)], capture_output=True, text=True, timeout=120,
+                       env={**env, "THEIA_PERSON": "rel", "THEIA_FLEET": "ours", "THEIA_SSH_KEY": str(releasers["rel"]),
+                            "THEIA_GS_CA": str(door["ours"]["web"] / "ca.crt")})
+    assert r.returncode == 0, r.stderr
+    with tarfile.open(f) as t:
+        assert "manifest.sig" in t.getnames()
+    g = tmp_path / "app2.mender"
+    an_update(g)
+    r = subprocess.run([sys.executable, str(TOOL), str(g)], capture_output=True, text=True, timeout=120,
+                       env={**env, "THEIA_PERSON": "sneak", "THEIA_FLEET": "ours", "THEIA_SSH_KEY": str(releasers["sneak"]),
+                            "THEIA_GS_CA": str(door["ours"]["web"] / "ca.crt")})
+    assert r.returncode != 0 and "only in a development fleet" in r.stderr, r.stderr
+    with tarfile.open(g) as t:
+        assert "manifest.sig" not in t.getnames()

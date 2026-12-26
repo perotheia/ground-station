@@ -18,7 +18,12 @@ This tool does that for one update file, as it is (an application package, a run
 
 No private key of the fleet reaches this tool, and the file itself does not travel: only its manifest does.
 
-Env: GS_API (default https://localhost:8088) and the door's files, as tools/gs.py;
+At the page (https://) the request goes to its open place, POST /vault/release-signature: the page is
+checked against the fleet's CA and no certificate of yours is asked (a build tool of a development fleet gets
+none). At the host's door (http://127.0.0.1) it goes by the API, with the host's key, as tools/gs.py does.
+
+Env: GS_API (default https://localhost:8088); THEIA_GS_CA, the fleet's CA certificate (default: the one
+     tools/operator-cert.sh keeps); at the host's door, GS_API_KEY_FILE as tools/gs.py;
      THEIA_PERSON  your name as the fleet owner listed it;      THEIA_FLEET  the fleet (default: remembered
      by tools/operator-cert.sh);      THEIA_SSH_KEY  your SSH key (default ~/.ssh/id_ed25519, id_ecdsa, id_rsa).
 """
@@ -112,6 +117,36 @@ def check_signature(manifest: bytes, answer: dict) -> bytes:
     return answer["signature"].encode()
 
 
+def open_place(base: str, body: dict) -> dict:
+    """POST /vault/release-signature at the page: the second open place, which hands the signed request to the
+    signer and nothing else. The page is checked against the fleet's CA (a public file: THEIA_GS_CA, or the one
+    tools/operator-cert.sh keeps); no certificate of the caller is needed, so a build tool, which gets none,
+    signs here too. The signer's answer is checked below in any case."""
+    import ssl
+    import urllib.error
+    import urllib.request
+    d = Path(os.environ.get("THEIA_FLEET_DIR") or Path.home() / ".config" / "theia-fleet")
+    ca = os.environ.get("THEIA_GS_CA") or str(d / "ca.crt")
+    if not os.path.isfile(ca):
+        die(f"{ca} is missing: set THEIA_GS_CA to the fleet's CA certificate (a public file the fleet owner gives)")
+    ctx = ssl.create_default_context(cafile=ca)
+    ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+    req = urllib.request.Request(base.rstrip("/") + "/vault/release-signature", data=json.dumps(body).encode(),
+                                 method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, context=ctx, timeout=60) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode(errors="replace")
+        try:
+            detail = json.loads(detail).get("detail", detail)
+        except json.JSONDecodeError:
+            pass
+        die(f"refused ({e.code}): {detail}")
+    except urllib.error.URLError as e:
+        die(f"cannot reach {base} ({e.reason}), or it is not the fleet's page (checked against {ca})")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="release-sign.py", description="Have an update signed with the fleet's release key.")
     ap.add_argument("file", type=Path, help="the unsigned update (.mender)")
@@ -132,10 +167,12 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps({"purpose": PURPOSE, "fleet": fleet, "time": int(time.time()), "nonce": secrets.token_urlsafe(24),
                        "name": person, "artifact": artifact, "manifest_sha256": digest})
     print(f"release-sign: {artifact} for the fleet {fleet}: manifest sha256 {digest}; signing as {person}", file=sys.stderr)
-    client = door._client(a)
-    answer = client._req("POST", "/pki/release-signature",
-                         {"text": text, "signature": ssh_sign(text), "manifest": base64.b64encode(manifest).decode()},
-                         fleet=fleet)
+    body = {"text": text, "signature": ssh_sign(text), "manifest": base64.b64encode(manifest).decode()}
+    base = a.api or os.environ.get("GS_API", "https://localhost:8088")
+    if base.lower().startswith("https://"):
+        answer = open_place(base, body)                 # the page's open place: no certificate asked
+    else:
+        answer = door._client(a)._req("POST", "/pki/release-signature", body, fleet=fleet)   # the host's door
     if answer.get("manifest_sha256") != digest or answer.get("fleet") != fleet:
         die("the signer answered for another manifest or fleet: nothing was written")
     sig = check_signature(manifest, answer)

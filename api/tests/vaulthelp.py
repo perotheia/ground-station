@@ -11,7 +11,7 @@ if str(REPO / "vault") not in sys.path:
     sys.path.insert(0, str(REPO / "vault"))
 
 
-def a_vault(tmp: Path, monkeypatch, fleets: tuple[str, ...] = ("main",)) -> Path:
+def a_vault(tmp: Path, monkeypatch, fleets: tuple[str, ...] = ("main",), kind: str = "production") -> Path:
     from fastapi.testclient import TestClient
     from gs_api import vault_client
     from gs_vault import signer, store
@@ -23,7 +23,7 @@ def a_vault(tmp: Path, monkeypatch, fleets: tuple[str, ...] = ("main",)) -> Path
     monkeypatch.setenv("GS_OWN_DIR", str(tmp / "gs-own"))
     for f in fleets:
         if f not in store.fleets():
-            signer.fleet_new(f)
+            signer.fleet_new(f, kind)
     http = TestClient(app)
 
     def transport(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict]:

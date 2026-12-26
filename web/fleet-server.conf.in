@@ -2,10 +2,14 @@
 #
 #   - TLS only, with the door's own certificate from THIS fleet's CA, so a tool checks the door against the
 #     CA it already holds;
-#   - a client certificate is required in every place but one: POST /vault/person-certificate, where a
-#     person who has none yet (or whose own ran out) asks for theirs with a request signed by their listed
-#     SSH key. That place hands the request to the signer and does nothing else: no API is behind it, no
-#     key is added, and what it answers is the signer's own word;
+#   - a client certificate is required in every place but two, each of which hands a request signed by a
+#     listed SSH key to the signer and does nothing else: no API is behind it, no key is added, and what it
+#     answers is the signer's own word.
+#       POST /vault/person-certificate: a person who has none yet (or whose own ran out) asks for theirs;
+#       POST /vault/release-signature: an update's release signature, for one who holds the role release (a
+#       person, or in a development fleet a build tool, which gets no certificate). The signed text names
+#       the fleet, the update and its manifest's checksum, is fresh and passes once: the door adds nothing to
+#       that proof, so a certificate is not asked for it (Security-Model A4: proved per release by the key);
 #   - whose certificate it is, the SIGNER says (/_who): it must be one that this fleet's CA signed, in its
 #     time, not struck, with the role operator. Which block a request lands in proves nothing: a request by
 #     the address, or with another Host line, reaches a block whose fleet is not the certificate's, and the
@@ -88,6 +92,21 @@ server {
         limit_req zone=gs_person burst=10 nodelay;
         client_max_body_size 16k;
         proxy_pass http://gs-vault:8080/v1/person-certificate;
+        proxy_set_header Host gs-vault;
+        proxy_set_header X-GS-Fleet "@FLEET@";
+        proxy_set_header X-GS-Key "";
+        proxy_set_header X-GS-Door "";
+        proxy_set_header X-GS-Caller "";
+        proxy_set_header X-Client-Cert "";
+    }
+
+    # THE SECOND OPEN PLACE: a release signature, as above, for the signer's route of that name and nothing
+    # else. Its body is larger (the update's manifest, base64, up to the signer's own limit).
+    location = /vault/release-signature {
+        if ($request_method != POST) { return 405; }
+        limit_req zone=gs_person burst=10 nodelay;
+        client_max_body_size 128k;
+        proxy_pass http://gs-vault:8080/v1/release-signature;
         proxy_set_header Host gs-vault;
         proxy_set_header X-GS-Fleet "@FLEET@";
         proxy_set_header X-GS-Key "";

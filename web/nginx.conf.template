@@ -15,8 +15,8 @@
 ssl_session_tickets off;
 ssl_session_cache   off;
 
-# The one open place of a fleet's block (POST /vault/person-certificate) is asked only so often from one
-# address: each request there costs the signer a signature check. GS_PERSON_RATE, default 30r/m.
+# The two open places of a fleet's block (POST /vault/person-certificate, /vault/release-signature) are asked
+# only so often from one address, together: each request there costs the signer a signature check. GS_PERSON_RATE, default 30r/m.
 limit_req_zone $binary_remote_addr zone=gs_person:1m rate=${GS_PERSON_RATE};
 limit_req_status 429;
 
