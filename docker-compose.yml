@@ -133,9 +133,6 @@ services:
       # names of this station's servers, which no unit and no person may carry (gs_vault/certs.py)
       MENDER_SERVER: "${MENDER_SERVER:-https://docker.mender.io}"
       GS_RESERVED_NAMES: "${GS_RESERVED_NAMES:-}"
-      # ONLY for step 1's relay (/v1/relay-sign), which signs for who holds this key, as /api/pki/sign did.
-      # It goes away with the relay (work items G4 and G4a); nothing else of the signer asks for a key.
-      GS_API_KEY: "${GS_API_KEY:?}"
     # The signer is on a network of its own, with gs-api and the page only. The update server's containers
     # share the other network; none of them reaches the signer.
     networks:
@@ -175,8 +172,9 @@ services:
       THEIA_S3_ENDPOINT: "${THEIA_S3_ENDPOINT:?set THEIA_S3_ENDPOINT=http://<fleet host>:9000 in .env}"
       # the Mender server as the RIGS reach it (colony tasks/mender-enroll.yml); empty host = no Mender enrollment
       THEIA_S3_RIG_ENDPOINT: "https://${MENDER_RIG_HOST:-docker.mender.io}"   # rigs: the S3 plane through the gateway (TLS)
-      GS_PKI_URL: "http://gs-api:8080"       # the signer (tasks/pki-enroll.yml), with the GS key
-      GS_API_KEY: "${GS_API_KEY:?}"
+      # where the play asks a board's certificate (tasks/pki-enroll.yml), with the station's run it was started
+      # with; no key: the run proves itself, and colony holds none of the API's
+      GS_PKI_URL: "http://gs-api:8080"
       THEIA_S3_RIG_CA: /etc/mender/server.crt                                # the pinned gateway cert on the rig
       MENDER_SERVER_HOST: "${MENDER_RIG_HOST:-docker.mender.io}"
       MENDER_SERVER_IP: "${MENDER_RIG_IP:-}"

@@ -6,12 +6,14 @@
 
 It starts `node mock/server.mjs --dist dist` (the production bundle + the
 contract's /api shapes), then walks: the one Fleet list (a colony-only SK row,
-the com badges) -> Add device with a wrong ssh user (422 auth shows the GS key)
--> an unreachable address -> Add device that provisions (the Run drawer
-progresses, polls serially every 2 s) -> page reload resumes the drawer -> a
-second Add of the same name gives "already running: open" (409) -> success with
-the result -> a failing run shows the failed task -> an opkg rig shows its
-skipped-by-design items -> Deploy runtime from a row. Exit code 0 = all passed.
+the com badges) -> Add device SHOWS the station's command and the GS key and
+provisions nothing (provisioning is a station's deed, work item G4a) -> a
+station starts a run (POST /api/rigs with its run, as tools/station.py does;
+without a run: 403) -> the page finds it (the Run drawer opens, progresses,
+polls serially every 2 s) -> page reload resumes the drawer -> a second run of
+the same name is 409 -> success with the result -> a failing run shows the
+failed task -> an opkg rig shows its skipped-by-design items -> Deploy runtime
+from a row. Exit code 0 = all passed.
 
 env: CHROME (chromium binary), SHOTS_DIR (screenshots), MOCK_PORT, MOCK_RUN_SECONDS.
 """
@@ -21,6 +23,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -72,7 +75,8 @@ def open_fleet(page):
     expect(page.get_by_test_id("row-ai64-proto")).to_be_visible(timeout=10000)
 
 
-def add_device(page, name, address, user="debian", role=None):
+def show_command(page, name, address, user="debian", role=None):
+    """Add device: fill the board in, read the station's command the page shows."""
     page.get_by_test_id("add-device-btn").click()
     m = page.get_by_test_id("add-device")
     m.locator("input[name=name]").fill(name)
@@ -80,8 +84,30 @@ def add_device(page, name, address, user="debian", role=None):
     m.locator("input[name=user]").fill(user)
     if role:
         m.locator("select[name=role]").select_option(role)
-    m.get_by_role("button", name="Add device").click()
-    return m
+    return m, m.get_by_test_id("station-command").input_value(timeout=5000)
+
+
+def station(name, address, user="debian", role="master", run="a-stations-run", **place):
+    """What tools/station.py sends: POST /api/rigs with the run it signed (the mock does not check the signature)."""
+    import json
+    body = {"name": name, "address": address, "user": user, "role": role, **place}
+    if run:
+        body["run"] = run
+    req = urllib.request.Request(BASE + "api/rigs", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
+def station_run(page, name, address, **kw):
+    """A station starts a run; the page, reloaded, finds it and opens its drawer."""
+    status, _ = station(name, address, **kw)
+    check(f"the station's run for {name} is taken", status == 202, status)
+    page.reload()
+    expect(page.get_by_test_id("run-drawer")).to_be_visible(timeout=10000)
 
 
 def main():
@@ -158,29 +184,37 @@ def run(env):
               page.get_by_role("button", name=hidden).count() == 0 and page.locator("button[title='set local IP']").count() == 0)
         shot(page, "fleet-one-list")
 
-        # ── 2. preflight auth -> the GS key ──
-        m = add_device(page, "ai64-new", "10.0.0.5", user="wrong")
-        expect(m.get_by_test_id("preflight-auth")).to_be_visible(timeout=10000)
+        # ── 2. Add device shows the station's command and the GS key; it provisions nothing ──
+        sent = []
+        page.on("request", lambda r: sent.append((r.method, r.url.split("?")[0])) if "/api/rigs" in r.url else None)
+        page.get_by_test_id("add-device-btn").click()
+        m = page.get_by_test_id("add-device")
+        check("with no name yet, the panel says what is missing", "name:" in m.get_by_test_id("station-command-why").inner_text())
+        m.locator("input[name=name]").fill("ai64-new")
+        m.locator("input[name=address]").fill("10.0.0.5")
+        cmd = m.get_by_test_id("station-command").input_value(timeout=5000)
+        want = f'GS=http://127.0.0.1:{PORT} tools/station.py provision ai64-new 10.0.0.5 --worker "$USER" --user debian --role master'
+        check("the station's command, ready to paste", cmd == want, cmd)
         key = m.get_by_test_id("gs-pubkey").input_value(timeout=5000)
-        check("auth error shows the GS public key", key.startswith(PUBKEY_PREFIX), key[:60])
-        check("auth error names ~wrong/.ssh/authorized_keys",
-              "~wrong/.ssh/authorized_keys" in m.get_by_test_id("preflight-auth").inner_text())
-        shot(page, "add-device-auth-key")
+        check("the GS public key the board must accept", key.startswith(PUBKEY_PREFIX), key[:60])
+        m.locator("select[name=role]").select_option("zonal")
+        check("the role follows", m.get_by_test_id("station-command").input_value().endswith("--role zonal"))
+        check("no button of the panel provisions", m.get_by_role("button", name="Add device").count() == 0
+              and [b.strip() for b in m.get_by_role("button").all_inner_texts()] == ["✕", "copy", "copy", "Close"],
+              m.get_by_role("button").all_inner_texts())
+        shot(page, "add-device-shows-the-command")
+        m.get_by_role("button", name="Close").click()
+        check("the page sent nothing to /api/rigs", sent == [], sent)
 
-        # ── 3. unreachable in plain words ──
-        m.locator("input[name=address]").fill("10.0.0.250")
-        m.locator("input[name=user]").fill("debian")
-        m.get_by_role("button", name="Add device").click()
-        expect(m.get_by_test_id("preflight-unreachable")).to_be_visible(timeout=10000)
-        check("unreachable shown in plain words", "cannot be reached" in m.get_by_test_id("preflight-unreachable").inner_text())
-        shot(page, "add-device-unreachable")
+        # ── 3. without a station's run, nothing is provisioned ──
+        status, body = station("ai64-new", "10.0.0.5", run="")
+        check("no run: 403, and the answer names the station's command", status == 403 and "tools/station.py provision" in body.get("detail", ""), body)
 
         # ── 4. a provision that succeeds: the drawer progresses ──
-        m.locator("input[name=address]").fill("10.0.0.5")
-        m.get_by_role("button", name="Add device").click()
+        station_run(page, "ai64-new", "10.0.0.5")
+        t_open = time.time()
         drawer = page.get_by_test_id("run-drawer")
-        expect(drawer).to_be_visible(timeout=10000)
-        check("Add device opens the Run drawer", True)
+        check("the page finds the station's run and opens its drawer", "ai64-new" in drawer.locator("h3").inner_text())
         shot(page, "drawer-provision-started")
         t_end = time.time() + RUN_S * 0.6
         while time.time() < t_end:              # >= 2 finished tasks + the running row
@@ -200,20 +234,18 @@ def run(env):
         check("reload resumes the drawer of the running run", "ai64-new" in drawer.locator("h3").inner_text())
         shot(page, "drawer-resumed-after-reload")
 
-        # ── 6. second click -> 409 "already running: open" ──
+        # ── 6. a second run of the same name -> 409 with the run's id ──
         drawer.get_by_role("button", name="Close").click()
         open_fleet(page)
         row = page.get_by_test_id("row-ai64-new")
         expect(row.get_by_test_id("deploy-ai64-new")).to_be_disabled(timeout=10000)
         check("Deploy runtime disabled while a run is active", row.get_by_test_id("deploy-ai64-new").is_disabled())
-        m = add_device(page, "ai64-new", "10.0.0.5")
-        expect(m.get_by_test_id("already-running")).to_be_visible(timeout=10000)
-        check("409 shows 'already running: open'", "already running" in m.get_by_test_id("already-running").inner_text())
-        shot(page, "add-device-409-already-running")
+        status, body = station("ai64-new", "10.0.0.5")
+        check("a second station's run of the same name is 409, with the run", status == 409 and body.get("run_id"), body)
+        page.get_by_test_id("row-ai64-new").click()
         t_open = time.time()
-        m.get_by_test_id("already-running").get_by_role("button", name="open").click()
-        expect(page.get_by_test_id("run-drawer").locator("h3")).to_contain_text("ai64-new", timeout=5000)
-        check("409 'open' opens that run", "ai64-new" in page.get_by_test_id("run-drawer").locator("h3").inner_text())
+        page.reload()
+        expect(page.get_by_test_id("run-drawer").locator("h3")).to_contain_text("ai64-new", timeout=10000)
 
         # ── 7. success: the result ──
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
@@ -234,8 +266,7 @@ def run(env):
         page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
 
         # ── 8. a failing run: the failed task + message ──
-        add_device(page, "ai64-fail", "10.0.0.7")
-        expect(page.get_by_test_id("run-drawer")).to_be_visible(timeout=10000)
+        station_run(page, "ai64-fail", "10.0.0.7")
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
         err = page.get_by_test_id("run-error")
         etxt = err.inner_text() if err.count() else ""
@@ -245,8 +276,7 @@ def run(env):
         page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
 
         # ── 9. an opkg (SK-like) rig: skipped by design, no Mender ──
-        add_device(page, "sk-2", "10.0.0.32", role="zonal")
-        expect(page.get_by_test_id("run-drawer")).to_be_visible(timeout=10000)
+        station_run(page, "sk-2", "10.0.0.32", role="zonal")
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
         rtxt = page.get_by_test_id("run-result").inner_text() if st == "success" else ""
         check("opkg rig: skipped by design + no Mender", "skipped by design" in rtxt and "no Mender" in rtxt, rtxt[:200])
@@ -266,7 +296,7 @@ def run(env):
               "too old" in opts[1] and dlg.locator("option[disabled]").count() == 1 and "too old" not in opts[0], opts)
         shot(page, "deploy-runtime-dialog")
         dlg.get_by_role("button", name="Deploy →").click()
-        expect(page.get_by_test_id("run-drawer")).to_be_visible(timeout=10000)
+        expect(page.get_by_test_id("run-drawer").locator("h3")).to_contain_text("Deploy runtime ai64-proto", timeout=10000)
         check("Deploy runtime opens the drawer", "Deploy runtime ai64-proto" in page.get_by_test_id("run-drawer").locator("h3").inner_text())
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
         check("deploy runtime ends in success", st == "success", st)

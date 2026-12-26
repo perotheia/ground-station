@@ -307,7 +307,8 @@ class FakeColony:
                    "statistics": {"status": {"success": 0, "failure": 0, "pending": 1, "noartifact": 0}}}
             self.journal[did] = rec
             self.created.append({"rig": rig, "kind": kind, "host": host, "extra": extra, "name": name,
-                                 "secrets": bool(secrets)})
+                                 "secrets": bool(secrets), "secret_names": sorted(secrets or {}),
+                                 "provision_run": (secrets or {}).get("provision_run")})
             return copy.deepcopy(rec)
 
     def finish(self, did, ok=True, log=None, **fields):
@@ -334,17 +335,30 @@ class FakeColony:
         return GS_PUBKEY
 
 
+# A word of a run's form, for the tests that are about what happens AFTER a station's run was taken (the
+# preflight, the play, the acceptance at the update server). It is no run: the stand-in below takes it, the
+# true signer would refuse it. The rule itself is tried with the true signer in test_station_provision.py.
+A_RUN = ".".join(("dGhlLXRleHQtb2YtYS1ydW4tb2YtdGhlLXRlc3Rz", "c2lnbmVkLWJ5LW5vYm9keS1hdC1hbGw", "Y2VydA" * 20))
+
+
 @pytest.fixture(autouse=True)
 def no_fleet_in_the_vault_yet(monkeypatch):
     """The state before the move, for every test that brings no vault of its own (vaulthelp.a_vault puts the
     signer's own application here instead): the signer answers that it has no fleet, so there is no register to
-    bind to, as on a station that was updated and not yet moved. Nothing else of the signer answers."""
+    bind to, as on a station that was updated and not yet moved. Nothing else of the signer answers, but this:
+    asked about A_RUN it says "a station's run for that unit", so that the older tests of the play can start one."""
+    import base64
     from fastapi import HTTPException
     from gs_api import vault_client
 
     def transport(method, path, body=None, headers=None):
         if method == "GET" and path.split("?")[0] == "/v1/units":
             return 200, {"units": [], "count": 0, "fleets": [], "default": None}
+        if (method, path) == ("POST", "/v1/provision-run"):
+            if base64.b64decode(body["signature"]) == b"signed-by-nobody-at-all":
+                return 200, {"fleet": "main", "station": "the-station-of-the-tests", "worker": "nobody",
+                             "units": [body["device_id"]], "until": 0, "unit": body["device_id"], "known": False}
+            return 403, {"detail": "not a certificate of the fleet 'main'"}
         raise HTTPException(status_code=503, detail=f"{vault_client.DOWN}: no signer in this test")
     monkeypatch.setattr(vault_client, "transport", transport)
 

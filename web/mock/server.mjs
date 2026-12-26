@@ -387,6 +387,8 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/rigs' && m === 'POST') {
     const b = await readJson(req)
     if (!b) return send(res, 422, { detail: 'body: not JSON' })
+    // a station's deed (gs-api: fleetbind.station_run): no run signed by a station, nothing is provisioned
+    if (!b.run) return send(res, 403, { detail: "provisioning is a station's deed: this call carries no run signed by a station. At the station: tools/station.py provision <unit> <address> (the page shows the command)" })
     const name = b.name || '', address = (b.address || '').trim(), user = b.user || 'debian'
     const role = b.role || 'master'
     if (!NAME_RE.test(name)) return send(res, 422, { detail: 'name: ^[a-z0-9][a-z0-9-]{0,62}$', reason: 'invalid' })

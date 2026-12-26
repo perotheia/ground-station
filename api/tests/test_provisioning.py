@@ -8,14 +8,14 @@ from pathlib import Path
 
 import pytest
 
-from conftest import GS_PUBKEY, KEY, FakeMender, new_pubkey, provision_log, wait_for
+from conftest import GS_PUBKEY, KEY, FakeMender, new_pubkey, provision_log, wait_for, A_RUN
 
 AI64_ID = "94b200f0-edf7-432d-84d8-83d0ea49a750"
 AI64_VPN = "100.64.0.60"
 
 
 def _add(client, **body):
-    req = {"name": "rig-new", "address": "10.0.0.50", "user": "debian", "role": "master"}
+    req = {"name": "rig-new", "address": "10.0.0.50", "user": "debian", "role": "master", "run": A_RUN}
     req.update(body)
     return client.post("/api/rigs", json=req, headers=KEY)
 
@@ -706,7 +706,7 @@ def test_colony_error_body_never_relayed(wire, colony, monkeypatch, caplog):
     assert "tskey-auth" not in caplog.text and "422" in caplog.text           # logged, redacted
     assert revoked == ["kid1"]
     # the CLI path (/api/deployments/base) never relays it either
-    r = c.post("/api/deployments/base", json={"rig": "rig-new", "kind": "provision", "ip": "10.0.0.50"},
+    r = c.post("/api/deployments/base", json={"rig": "rig-new", "kind": "provision", "ip": "10.0.0.50", "run": A_RUN},
                headers=KEY)
     assert r.status_code == 502 and "tskey" not in r.text and "vpn_authkey" not in r.text
     # a ColonyError never carries the key in its text or body, whoever formats it

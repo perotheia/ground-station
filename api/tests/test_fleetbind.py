@@ -38,14 +38,17 @@ def register(tmp_path, monkeypatch):
 
 
 @contextlib.contextmanager
-def person(fleet: str | None, name: str = "a-person"):
-    """The caller of what happens inside: a person by the page of a fleet; None: the host, or the station."""
+def person(fleet: str | None, name: str = "a-person", role: str = "operator"):
+    """The caller of what happens inside: a person by the page of a fleet (or, with the role station, a
+    station by its one call); None: the host, or the station itself. No run was shown yet."""
     from gs_api import fleetbind
-    token = fleetbind.CALLER.set(fleetbind.Caller(fleet, name) if fleet else None)
+    token = fleetbind.CALLER.set(fleetbind.Caller(fleet, name, role) if fleet else None)
+    run = fleetbind.RUN.set(None)
     try:
         yield
     finally:
         fleetbind.CALLER.reset(token)
+        fleetbind.RUN.reset(run)
 
 
 CALLERS = {"a person of main": MAIN, "a person of second": SECOND, "the host": None}
@@ -222,10 +225,12 @@ def test_every_changing_call_at_the_update_server_is_bound(server, who):
                 assert bool(server.sent) == want, f"{who}: {call} on {unit}: left the API: {server.sent}"
 
 
-def test_a_new_unit_is_brought_in_at_the_host_or_by_the_first_fleet_and_never_from_another_fleet(server):
+def test_a_new_unit_is_brought_in_at_the_host_and_by_no_person(server):
+    """Since sec/G4a a board comes into a fleet by a station's run. A person by the page brings none in, of
+    whichever fleet (until sec/G4a a person of the station's first fleet could)."""
     from gs_api import fleetbind
     for who, fleet in CALLERS.items():
-        for unit, want in [("car-new", fleet in (None, MAIN)),               # in no register yet
+        for unit, want in [("car-new", fleet is None),                       # in no register yet
                            ("car-a1", fleet in (None, MAIN)),                # there already, active: its own fleet, the host
                            ("car-b1", fleet in (None, SECOND)),
                            ("car-gone", False),                              # revoked: nobody
@@ -436,16 +441,50 @@ def test_every_run_at_colony_is_bound(controller, who):
                     went = False
             want = _allowed(kind, fleet, unit)
             assert went == want and bool(controller.sent) == want, f"{who}: {call} on {unit}"
-    # a provision brings a unit in: as preauthorize
-    for unit, want in [("car-new", fleet in (None, MAIN)), ("car-b1", fleet in (None, SECOND)), ("car-gone", False)]:
+    # A PROVISION gives a board its certificate, so it is a station's deed: without a station's run nothing
+    # starts, for a person and at the host alike; a word that is no run starts nothing either.
+    from fastapi import HTTPException
+    from conftest import A_RUN
+    from vaulthelp import a_station, run_word
+    for unit in ("car-new", "car-a1", "car-b1"):
+        for secrets in (None, {}, {"vpn_authkey": "k"}, {"provision_run": ""}, {"provision_run": A_RUN},
+                        {"provision_run": "not-a-run"}):
+            controller.sent.clear()
+            with person(fleet), pytest.raises(HTTPException) as e:
+                controller.create(unit, "provision", secrets=secrets)
+            assert e.value.status_code in (403, 422) and controller.sent == [], f"{who}: provision {unit} with {secrets}"
+    # with a station's run for the unit, asked of the signer: at the host it starts for a new unit and for an
+    # active one of the run's fleet; never for a revoked one, another fleet's, or a unit the run does not name.
+    # A person's certificate starts none even with a good run in hand.
+    for run_fleet in (MAIN, SECOND):
+        for unit, good in [("car-new", True), ("car-a1", run_fleet == MAIN), ("car-b1", run_fleet == SECOND), ("car-gone", False)]:
+            controller.sent.clear()
+            with person(fleet):
+                try:
+                    controller.create(unit, "provision", secrets={"provision_run": run_word([unit], run_fleet)})
+                    went = True
+                except HTTPException:
+                    went = False
+            want = good and fleet is None
+            assert went == want and bool(controller.sent) == want, f"{who}: provision {unit} by a run of {run_fleet}"
         controller.sent.clear()
-        with person(fleet):
-            try:
-                controller.create(unit, "provision")
-                went = True
-            except fleetbind.Refused:
-                went = False
-        assert went == want and bool(controller.sent) == want, f"{who}: provision {unit}"
+        with person(fleet), pytest.raises(HTTPException):
+            controller.create("car-new", "provision", secrets={"provision_run": run_word(["car-other"], run_fleet)})
+        assert controller.sent == []
+    # by the page: the station whose certificate opened the door, with its own run, in its own fleet's block
+    for run_fleet in (MAIN, SECOND):
+        a_station(run_fleet, f"station-{run_fleet}")
+        mine = run_word(["car-new"], run_fleet, station=a_station(run_fleet, f"station-{run_fleet}"))
+        for caller_fleet, name, want in ((run_fleet, f"station-{run_fleet}", True), (run_fleet, "another-station", False),
+                                         (MAIN if run_fleet == SECOND else SECOND, f"station-{run_fleet}", False)):
+            controller.sent.clear()
+            with person(caller_fleet, name, role="station"):
+                try:
+                    controller.create("car-new", "provision", secrets={"provision_run": mine})
+                    went = True
+                except HTTPException:
+                    went = False
+            assert went == want and bool(controller.sent) == want, f"a station {name} of {caller_fleet}, a run of {run_fleet}"
     # what names no unit (every rig's finished runs; an address to look at; a key): the first fleet's, or the host's
     for do in (lambda c: c.prune(None), lambda c: c._req("POST", "/set-identity", {"host": "h"})):
         controller.sent.clear()
@@ -545,7 +584,7 @@ def test_before_the_move_there_is_no_register_and_the_hosts_calls_pass(monkeypat
 # ── through the application, with the headers the page's block sends ───────────────────────────────────────
 
 def _page(fleet: str, name: str = "ada") -> dict:
-    return {**KEY, "X-GS-Door": "page", "X-GS-Fleet": fleet, "X-GS-Caller": name}
+    return {**KEY, "X-GS-Door": "page", "X-GS-Fleet": fleet, "X-GS-Caller": name, "X-GS-Role": "operator"}
 
 
 @pytest.fixture
@@ -637,9 +676,49 @@ def test_through_the_page_a_run_at_colony_is_bound(station, colony):
 
 def test_a_call_by_the_page_that_names_no_fleet_is_refused(station):
     c, _ = station
-    r = c.get("/api/devices", headers={**KEY, "X-GS-Door": "page", "X-GS-Caller": "ada"})
+    r = c.get("/api/devices", headers={**KEY, "X-GS-Door": "page", "X-GS-Caller": "ada", "X-GS-Role": "operator"})
     assert r.status_code == 403 and "did not say for which fleet" in r.json()["detail"]
-    assert c.get("/api/devices", headers={**KEY, "X-GS-Door": "page", "X-GS-Fleet": "no-such-fleet"}).json()["devices"] == []
+    assert c.get("/api/devices", headers=_page("no-such-fleet")).json()["devices"] == []
+    # nor one that names no role, or a role the page lets in nowhere
+    for role in (None, "", "rig", "gs", "service", "release", "Operator"):
+        headers = {k: v for k, v in _page(MAIN).items() if k != "X-GS-Role"} | ({} if role is None else {"X-GS-Role": role})
+        r = c.get("/api/devices", headers=headers)
+        assert r.status_code == 403 and "with which role" in r.json()["detail"], (role, r.text)
+
+
+def test_a_stations_certificate_opens_the_one_call_that_provisions_and_nothing_else(station, colony):
+    """By the page: a station is let in at POST /api/rigs and nowhere else; a person is let in everywhere
+    else and not there. nginx decides it first (test_web_door.py); the API decides it again."""
+    from vaulthelp import a_station, run_word
+    c, ids = station
+    as_station = {**_page(SECOND, "station-01"), "X-GS-Role": "station"}
+    for method, path in (("GET", "/api/devices"), ("GET", "/api/fleet"), ("GET", "/api/runs"), ("GET", "/api/pki/ca"),
+                         ("POST", "/api/deployments/app"), ("POST", "/api/deployments/base"), ("POST", "/api/rigs/car-b1/deploy"),
+                         ("POST", "/api/pki/board-certificate")):
+        r = c.request(method, path, headers=as_station, json={} if method != "GET" else None)
+        assert r.status_code == 403 and "opens one call" in r.json()["detail"], (method, path, r.text)
+    body = {"name": "car-b2", "address": "10.0.0.52", "user": "root", "role": "master"}
+    with person(None):
+        before = len(colony.created)
+    # a person, with a station's good run in hand: refused, here and by the other route that provisions
+    run = run_word(["car-b2"], SECOND, station=a_station(SECOND))
+    r = c.post("/api/rigs", json={**body, "run": run}, headers=_page(SECOND, "bea"))
+    assert r.status_code == 403 and "a station's deed" in r.json()["detail"], r.text
+    r = c.post("/api/deployments/base", json={"rig": "car-b2", "kind": "provision", "ip": "10.0.0.52", "run": run}, headers=_page(SECOND, "bea"))
+    assert r.status_code == 403 and "a station's deed" in r.json()["detail"], r.text
+    # the station: without a run, with another station's, with a run for another unit, in another fleet's block
+    for bad, headers in (("", as_station), ("not-a-run", as_station), (run_word(["car-b3"], SECOND), as_station),
+                         (run_word(["car-b2"], SECOND, station=a_station(SECOND, "station-02")), as_station),
+                         (run, {**as_station, "X-GS-Fleet": MAIN}), (run_word(["car-b2"], MAIN), as_station)):
+        r = c.post("/api/rigs", json={**body, "run": bad}, headers=headers)
+        assert r.status_code in (403, 422), (bad[:10], r.text)
+    assert len(colony.created) == before
+    # and with its own run: the play starts, with the run as its secret
+    r = c.post("/api/rigs", json={**body, "run": run}, headers=as_station)
+    assert r.status_code == 202 and r.json()["kind"] == "provision", r.text
+    made = colony.created[-1]
+    assert (made["rig"], made["kind"], made["provision_run"]) == ("car-b2", "provision", run)
+    assert run not in json.dumps(made["extra"]) and run not in r.text
 
 
 # ── a revoked unit at the update server ────────────────────────────────────────────────────────────────────

@@ -81,11 +81,17 @@ def create_app() -> FastAPI:
         raise RuntimeError("GS_API_KEY is not set: the ground station controls fleet deployments and refuses "
                            "to start without an API key")
 
+    # EVERY /api route needs the key (reads too), but two: the health probe, and the route where colony's
+    # play asks a board's certificate. That one proves itself by the STATION's signed run it carries, as the
+    # signer's routes do (the signer checks the run, the key would add nothing): so colony holds no API key.
+    # By the page it is refused (routers/pki.py), and the page's block never sends a caller there.
+    OPEN = {("GET", "/api/health"), ("POST", "/api/pki/board-certificate")}
+
     @app.middleware("http")
-    async def _gate(request, call_next):      # EVERY /api route except health needs the key (reads too)
+    async def _gate(request, call_next):
         from fastapi.responses import JSONResponse
         from .auth import key_ok
-        if request.url.path != "/api/health" and request.method != "OPTIONS" \
+        if (request.method, request.url.path) not in OPEN and request.method != "OPTIONS" \
                 and not key_ok(request.headers.get("x-gs-key")):
             return JSONResponse(status_code=401, content={"detail": "invalid or missing X-GS-Key"})
         request.state.fleet_refusal = note = {}

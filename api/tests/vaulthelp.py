@@ -46,6 +46,56 @@ def host_cert(role: str, name: str, csr_pem: str, fleet: str = "main") -> str:
     return signer.host_cert(fleet, name, role, csr_pem)["cert_pem"]
 
 
+_stations: dict = {}
+
+
+def a_station(fleet: str = "main", name: str = "station-01"):
+    """A station as the fleet owner makes one at the host (vaultctl cert FLEET NAME --role station): its key,
+    made here as on the station, and its certificate. Once for a test's vault."""
+    import os
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    k = (os.environ["GS_VAULT_DIR"], fleet, name)
+    if k not in _stations:
+        key = ec.generate_private_key(ec.SECP256R1())
+        csr = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+               .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode())
+        _stations[k] = (key, host_cert("station", name, csr, fleet))
+    return _stations[k]
+
+
+_run_times: dict = {}
+
+
+def run_word(units, fleet: str = "main", station=None, worker: str = "wim", **over) -> str:
+    """A station's signed run for these units, as it travels (gs_api/stationrun.py). Two runs for the same
+    unit are a second apart, as a station's are: one that is not newer gives the unit nothing."""
+    import json
+    import os
+    import secrets
+    import time
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from gs_api import stationrun
+    key, cert_pem = station or a_station(fleet)
+    k = (os.environ["GS_VAULT_DIR"], fleet, tuple(units))
+    t = _run_times[k] = max(int(time.time()), _run_times.get(k, 0) + 1)
+    body = {"purpose": "provision-run", "fleet": fleet, "time": t, "nonce": secrets.token_urlsafe(18),
+            "units": list(units), "worker": worker, **over}
+    text = json.dumps(body).encode()
+    return stationrun.pack(text, key.sign(text, ec.ECDSA(hashes.SHA256())), cert_pem)
+
+
+def board_cert(unit: str, csr_pem: str, fleet: str = "main") -> dict:
+    """A board's certificate as colony's play gets it: by a station's run for that unit, from the signer."""
+    from gs_api import stationrun
+    from gs_vault import signer
+    f = stationrun.unpack(run_word([unit], fleet))
+    return signer.board_certificate(fleet, f["text"].encode(), f["signature"], f["cert_pem"], unit, csr_pem)
+
+
 def any_cert(name: str, role: str, csr_pem: str, fleet: str = "main", days: int = 30) -> dict:
     """A certificate of any role straight from the fleet's CA, for a test that needs a caller of that role."""
     from gs_vault import certs

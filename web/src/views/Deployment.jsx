@@ -37,8 +37,8 @@ function RowConfirm({ label, onYes, onNo }) {
 }
 
 // ── Column 1: Targets (devices) ─────────────────────────────────────────────
-// ── Add device (＋): the provisioning path — name/address/user/role, the GS
-// preflights ssh then provisions + auto-accepts; progress in the Run drawer.
+// ── Add device (＋): shows the station's command that provisions a board (a station's deed); the run then
+// shows in the Run drawer.
 
 // Cleanup scope dialog: pick which layers to remove. app = the SWP overlay
 // (keep the runtime); runtime = the whole /opt/theia base; mender-state = the

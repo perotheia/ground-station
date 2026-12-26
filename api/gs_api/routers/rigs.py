@@ -31,7 +31,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from .. import addressing, clients, com_client, runlog, vehicle, vpn
+from .. import addressing, clients, com_client, fleetbind, runlog, vehicle, vpn
 from .. import colony_client as colony_mod
 from ..auth import require_key
 from ..settings import settings
@@ -610,6 +610,8 @@ class AddRig(BaseModel):
     machine_instance: int | None = None
     tipc_bearer: str | None = None
     tipc_netid: int | None = None
+    # the station's signed run for this unit (gs_api/stationrun.py): without it nothing is provisioned
+    run: str = ""
 
 
 class DeployRig(BaseModel):
@@ -704,6 +706,10 @@ def add_rig(req: AddRig):
                           and b["vehicle"]["number"] == req.machine_instance), None)
             if other:
                 return _refuse(422, f"vehicle {req.tipc_netid} has a number {req.machine_instance} already: {other['name']}", reason="invalid")
+    # PROVISIONING IS A STATION'S DEED: the run a station signed for this unit, asked of the signer before
+    # anything is done (no ssh, no VPN key, no play without it). By the page this call is the one place a
+    # station's certificate opens, and a person's is refused here (fleetbind.station_run).
+    fleetbind.station_run(req.run, name)
     with _lock:
         if name in _starting:
             return _conflict(name, None)
@@ -732,11 +738,14 @@ def add_rig(req: AddRig):
                 return bad_key
             extra["runtime_version"] = ver
         # the VPN key is minted last (after every refusal above) and revoked when colony does not take the run
-        secrets, vpn_note, key_id = None, "not configured (TS_API_TOKEN_FILE): provision WITHOUT the VPN join", ""
+        # the station's run goes to colony as a secret of the play (it is the station's word for an hour)
+        secrets, vpn_note, key_id = {"provision_run": req.run}, "not configured (TS_API_TOKEN_FILE): provision WITHOUT the VPN join", ""
         if vpn.enabled():
             try:
                 key, key_id = vpn.mint_rig_key_with_id(name)
-                secrets, vpn_note = {"vpn_authkey": key}, "key minted"
+                secrets["vpn_authkey"], vpn_note = key, "key minted"
+            except HTTPException:
+                raise
             except Exception as e:  # noqa: BLE001
                 raise HTTPException(status_code=502, detail=f"fleet VPN: cannot mint the rig key: {e}")
         try:
@@ -747,7 +756,7 @@ def add_rig(req: AddRig):
             if isinstance(e, colony_mod.ColonyError) and e.status == 409:
                 return _colony_409(name, e)
             raise _colony_failed("provision", name, e)
-        _start_follower(dep["id"], name, "provision", vpn_minted=secrets is not None)
+        _start_follower(dep["id"], name, "provision", vpn_minted="vpn_authkey" in secrets)
         return {"run_id": dep["id"], "rig": name, "kind": "provision", "vpn": vpn_note}
     finally:
         with _lock:

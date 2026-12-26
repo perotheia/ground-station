@@ -2,6 +2,10 @@
 
 > A record of that day, kept as written. It is not current documentation; device and host names are placeholders.
 
+> **The Add device form is gone** (security model, step 2, G4a): a board is provisioned by a station of the fleet,
+> with `tools/station.py provision`; the page's Add device only shows that command. How provisioning goes now:
+> `docs/INSTALL-FLEET-HOST.md`, step 3, "STATIONS".
+
 Operator path tested in headless Chromium (Playwright) against the GS on the fleet host (`http://<gs-address>:8088`,
 through a tunnel from an operator machine), with the real BeagleBone AI-64 `ai64-rig` (Debian 13). The SK-TDA4VM was
 powered off for the night: its steps are a ready-to-run script (section 5) and part of the walkthrough (section 6).

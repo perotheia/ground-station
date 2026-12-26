@@ -106,10 +106,8 @@ export const api = {
   pinDevice: (id, pinned) =>
     call(`/devices/${id}/pin`, { method: 'POST', body: JSON.stringify({ pinned }) }),
   // ── Provisioning (spec ui-provisioning §0): ONE identity = the device name ──
-  // Add device = preflight + provision + auto-accept; 202 {run_id, rig, kind}.
-  // `place`: {machine_instance, tipc_bearer, tipc_netid} of a board of a vehicle, or nothing
-  addRig: (name, address, user, role, place) =>
-    call('/rigs', { method: 'POST', body: JSON.stringify({ name, address, user, role, ...place }) }),
+  // A board is provisioned by a STATION (tools/station.py provision: POST /api/rigs with the run it signs);
+  // the page shows that command and follows the run. It has no call that provisions.
   deployRig: (name, runtime_version) =>
     call(`/rigs/${encodeURIComponent(name)}/deploy`, { method: 'POST', body: JSON.stringify({ runtime_version }) }),
   run: (id) => call(`/runs/${encodeURIComponent(id)}`),

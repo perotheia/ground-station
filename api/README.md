@@ -57,8 +57,9 @@ roles that are the ground station's own (`gs`, `station`), the page's certificat
 the host only, by `vaultctl` in the signer's container, and so is the list of people. A person's certificate
 is not `gs-api`'s business at all: the person signs a request with the SSH key the fleet owner listed for them
 and posts it to the page's one open place, which hands it to the signer (`tools/operator-cert.sh`).
-`/api/pki/sign` asks the signer for a board's certificate at the host's door only, until the provisioning
-station's signed run takes its place; for a person's it answers 403 at every door.
+A board's certificate is given for a run that a STATION of the fleet signed for that unit
+(`POST /api/pki/board-certificate`, which colony's play calls with the run and no key; `tools/station.py`
+signs the run). No key buys one; by the page nothing is signed.
 
 ## Extending (monitoring + goodies)
 

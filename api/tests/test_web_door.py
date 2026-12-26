@@ -41,7 +41,7 @@ DOOR_KEY = "the-doors-own-key"
 STUB_CONF = """
 server {
     listen 8080;
-    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller", "fleet": "$http_x_gs_fleet"}'; }
+    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller", "fleet": "$http_x_gs_fleet", "role": "$http_x_gs_role"}'; }
 }
 """
 
@@ -86,7 +86,7 @@ def _fleet(tmp: Path, monkeypatch, name: str) -> dict:
     from vaulthelp import a_vault, any_cert, web_cert
     a_vault(tmp, monkeypatch, fleets=(name,))
     out = {"web": web_cert(["localhost"], ["127.0.0.1"], fleet=name)}
-    for role, who in (("operator", "alice"), ("rig", "unit-0001"), ("gs", "fleet-gs")):
+    for role, who in (("operator", "alice"), ("rig", "unit-0001"), ("gs", "fleet-gs"), ("station", "station-01")):
         key, csr = _key_and_csr(who)
         d = tmp / name / role
         d.mkdir(parents=True)
@@ -170,6 +170,7 @@ def _door_args(tls: Path | None, bind: str | None = "127.0.0.1", rate: str = "")
             "-v", f"{WEB / 'nginx.conf.template'}:/etc/nginx/templates/default.conf.template:ro",
             "-v", f"{WEB / 'fleet-server.conf.in'}:/etc/nginx/fleet-server.conf.in:ro",
             "-v", f"{WEB / 'gs-ask-the-signer.conf'}:/etc/nginx/gs-ask-the-signer.conf:ro",
+            "-v", f"{WEB / 'gs-ask-the-signer-station.conf'}:/etc/nginx/gs-ask-the-signer-station.conf:ro",
             "-v", f"{WEB / '10-door-guard.sh'}:/docker-entrypoint.d/10-door-guard.sh:ro"]
     if bind is not None:
         args += ["-e", f"GS_BIND={bind}"]
@@ -233,7 +234,7 @@ def _refused(status: int, body: str) -> None:
     assert "role operator" in json.loads(body)["detail"]
 
 
-OURS = {"key": DOOR_KEY, "door": "page", "caller": "alice", "fleet": "ours"}
+OURS = {"key": DOOR_KEY, "door": "page", "caller": "alice", "fleet": "ours", "role": "operator"}
 
 
 def test_an_operator_passes_and_the_door_adds_its_own_key(door):
@@ -454,8 +455,21 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /vault/person-certificate"]
-    assert "internal;" in serving.pop("= /_who")
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/rigs", "= /vault/person-certificate"]
+    assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
+    station = serving.pop("= /_who_station")
+    assert "internal;" in station and re.findall(r"proxy_pass\s+(\S+);", station) == ["http://gs-vault:8080/v1/check?roles=operator,station"]
+    # the station's one call: POST only, its own question to the signer, and the file it includes is the
+    # common one with that question and nothing else changed
+    rigs = serving.pop("= /api/rigs")
+    assert "if ($request_method != POST) { return 405; }" in rigs and "include /etc/nginx/gs-ask-the-signer-station.conf;" in rigs
+    assert "gs-ask-the-signer.conf" not in rigs and re.findall(r"proxy_pass\s+(\S+);", rigs) == ["http://gs-api:8080/api/rigs"]
+    for header in ("X-GS-Door \"page\"", "X-GS-Fleet $gs_fleet", "X-GS-Caller $gs_caller", "X-GS-Role $gs_role"):
+        assert f"proxy_set_header {header};" in rigs and f"proxy_set_header {header};" in serving["/api/"], header
+    def lines(f):
+        return [x.strip() for x in (WEB / f).read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    assert lines("gs-ask-the-signer-station.conf") == [x.replace("/_who;", "/_who_station;") for x in lines("gs-ask-the-signer.conf")]
+    assert "gs-ask-the-signer-station.conf" in (WEB / "Dockerfile").read_text()
     # the one open place: it hands the request to the signer's route of that name and does nothing else
     opened = serving.pop("= /vault/person-certificate")
     assert "gs-ask-the-signer.conf" not in opened and "GS_API_KEY" not in opened and "gs-api" not in opened
@@ -693,9 +707,11 @@ def test_only_the_signer_has_the_vault_and_it_has_no_door_to_the_host():
     assert not any("GS_PKI_PATH" in v or "fleet-ca" in v for vs in mounts.values() for v in vs)   # no CA folder anywhere else
     # the page reads its certificates and cannot write them; the signer writes them
     assert [v for v in mounts["gs-web"] if "GS_WEB_TLS_PATH" in v][0].endswith(":ro")
-    # the signer holds none of the other services' secrets. Until sec/G4a it is given the API key, for step
-    # 1's relay alone (/v1/relay-sign signs for who holds it); that line goes with the relay.
-    assert not any(k in services["gs-vault"].get("environment", {}) for k in ("MENDER_TOKEN", "COLONY_API_KEY", "S3_SECRET_KEY"))
+    # the signer holds none of the other services' secrets, the API key included (no key obtains anything from
+    # it); colony's play asks for a board's certificate with the station's run, so colony-api holds no API key
+    assert not any(k in services["gs-vault"].get("environment", {})
+                   for k in ("MENDER_TOKEN", "COLONY_API_KEY", "S3_SECRET_KEY", "GS_API_KEY"))
+    assert "GS_API_KEY" not in services["colony-api"].get("environment", {})
     # a network of the signer's own: only gs-api and the page are on it, and it has no way out
     doc = yaml.safe_load((REPO / "docker-compose.yml").read_text())
     assert services["gs-vault"]["networks"] == ["vault"] and doc["networks"]["vault"] == {"internal": True}
@@ -712,3 +728,57 @@ def test_the_host_door_refuses_without_the_key(tmp_path, monkeypatch):
     assert c.get("/api/pki/ca").status_code == 401
     assert c.get("/api/pki/ca", headers={"X-GS-Key": "not-the-key"}).status_code == 401
     assert c.get("/api/pki/ca", headers={"X-GS-Key": os.environ["GS_API_KEY"]}).status_code == 200
+
+
+# ── a station's one call (step 2, line 10; work item G4a) ────────────────────────────────────────────────
+
+def test_a_stations_certificate_opens_the_call_that_provisions_and_nothing_else(door):
+    """The real nginx: a station is let through at POST /api/rigs, with its name and its role as the signer
+    said them; everywhere else it is refused as a certificate without the role operator. A person reaches
+    that call too: the API refuses them there (test_fleetbind.py), and the door says the role it saw."""
+    station, person = door["ours"]["station"], door["ours"]["operator"]
+    status, body = _send(door, "POST", "/api/rigs", {"name": "car-1", "run": "x"}, who=station,
+                         headers={"X-GS-Role": "operator", "X-GS-Caller": "someone", "X-GS-Fleet": "another-fleet"})
+    got = json.loads(body)
+    assert status == 200 and (got["role"], got["caller"], got["fleet"], got["key"]) == ("station", "station-01", "ours", DOOR_KEY), body
+    for method, path in (("GET", "/api/rigs"), ("PUT", "/api/rigs"), ("DELETE", "/api/rigs")):
+        assert _send(door, method, path, who=station)[0] == 405, (method, path)
+    for method, path in (("GET", "/api/fleet"), ("POST", "/api/rigs/car-1/deploy"), ("POST", "/api/rigs/"), ("GET", "/"),
+                         ("POST", "/api/deployments/base"), ("GET", "/api/pki/ca"), ("POST", "/api/pki/board-certificate")):
+        status, body = _send(door, method, path, {} if method != "GET" else None, who=station)
+        assert status == 403 and '"key"' not in body, (method, path, body)
+    status, body = _send(door, "POST", "/api/rigs", {}, who=person, headers={"X-GS-Role": "station"})
+    assert status == 200 and json.loads(body)["role"] == "operator", body          # the API refuses a person there
+    for who in (None, door["ours"]["rig"], door["ours"]["gs"], door["theirs"]["station"]):
+        status, body = _send(door, "POST", "/api/rigs", {}, who=who)
+        assert status == 403 and '"key"' not in body, body
+    # through the other fleet's block, with this fleet's station: refused (the block names its own fleet)
+    status, body = _send(door, "POST", "/api/rigs", {}, who=station, sni="another-fleet.gs.fleet.theia")
+    assert status == 403 and '"key"' not in body, body
+
+
+def test_the_station_tool_provisions_through_the_real_door(door, tmp_path, monkeypatch):
+    """tools/station.py with the station's files, against the real nginx: it is let through at POST /api/rigs
+    as the station, with the run in the body; the stand-in behind the door answers with what reached it."""
+    import importlib.util
+    import shutil
+    spec = importlib.util.spec_from_file_location("station_tool", REPO / "tools" / "station.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    d = tmp_path / "station-files"
+    d.mkdir(mode=0o700)
+    shutil.copy(door["ours"]["station"] / "key.pem", d / "station.key")
+    shutil.copy(door["ours"]["station"] / "crt.pem", d / "station.crt")
+    shutil.copy(door["ours"]["web"] / "ca.crt", d / "ca.crt")
+    (d / "station.key").chmod(0o600)
+    monkeypatch.setenv("THEIA_FLEET_DIR", str(d))
+    monkeypatch.setenv("THEIA_FLEET", "ours")
+    monkeypatch.setenv("GS", f"https://localhost:{door['port']}")
+    got = tool.provision("car-1", "10.0.0.5", "wim", "debian", "master", None)
+    assert (got["role"], got["caller"], got["fleet"], got["uri"]) == ("station", "station-01", "ours", "/api/rigs"), got
+    # the same station's files at any other place of the page: refused by the door
+    monkeypatch.setenv("THEIA_GS_CERT", str(d / "station.crt"))
+    monkeypatch.setenv("THEIA_GS_CERT_KEY", str(d / "station.key"))
+    monkeypatch.setenv("THEIA_GS_CA", str(d / "ca.crt"))
+    status, body = _call(door, door["ours"]["station"], "/api/fleet")
+    assert status == 403 and '"key"' not in body

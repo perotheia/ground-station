@@ -580,6 +580,7 @@ class BaseDeployRequest(BaseModel):
     user: str | None = None          # the ssh user on the rig (ansible_user); colony's inventory default otherwise
     role: str | None = None          # the S3 manifest slice (master | zonal); provision defaults to master
     runtime_version: str | None = None  # provision/orchestrate: the theia-runtime build to take from S3
+    run: str | None = None           # provision: the station's signed run for this unit (gs_api/stationrun.py)
     scope: dict | None = None        # cleanup SCOPE {app, runtime, mender} (bools);
                                      # None → colony defaults (app+runtime).
 
@@ -647,11 +648,18 @@ def deploy_base(req: BaseDeployRequest) -> dict:
         # the VPN key is minted now and lives 1 h; the tailnet IP is recorded when the play ends
         raise HTTPException(status_code=422, detail="a provision cannot be scheduled: run it now")
     if req.kind == "provision":
-        from .. import vpn
+        from .. import fleetbind, vpn
+        # PROVISIONING IS A STATION'S DEED: the run a station signed for this unit, asked of the signer before
+        # anything is done (no key is minted and no play starts without it). It goes to colony as a secret of
+        # the run; the play shows it to the signer with the board's request (tasks/pki-enroll.yml).
+        fleetbind.station_run(req.run or "", req.rig)
+        secrets = {"provision_run": req.run}
         if vpn.enabled():
             try:
-                secrets = {"vpn_authkey": vpn.mint_rig_key(req.rig)}
+                secrets["vpn_authkey"] = vpn.mint_rig_key(req.rig)
                 vpn_note = "key minted"
+            except HTTPException:
+                raise
             except Exception as e:  # noqa: BLE001
                 raise HTTPException(status_code=502, detail=f"fleet VPN: cannot mint the rig key: {e}")
         else:

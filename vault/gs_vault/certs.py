@@ -270,12 +270,13 @@ def _key_parameters_tag(request_info: bytes) -> int | None:
         return None
 
 
-def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int, extra_dns: tuple[str, ...] = (),
+def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int | None, extra_dns: tuple[str, ...] = (),
           extra_ips: tuple[str, ...] = (), server_only: bool = False) -> dict:
     """Sign one request with the fleet's CA. The subject is the signer's own (never copied from the request):
     the name, the organisation, and the role. A door's certificate is a server's only; a person's is a
     caller's only (a person serves nothing, so their certificate cannot stand in for a server); a board is
-    both (com serves, and calls)."""
+    both (com serves, and calls). `days=None`: no end (the date X.509 has for it, RFC 5280 4.1.2.5): a
+    board's certificate lasts the board's life, and what puts a board out is the register."""
     if role not in ROLES:
         raise Refused(f"role must be one of {ROLES}", 422)
     csr = load_request(csr_pem, name)
@@ -290,7 +291,7 @@ def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int, extra_dn
              else [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH])
     cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(ca_cert.subject).public_key(pub)
             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))
-            .not_valid_after(now + dt.timedelta(days=days))
+            .not_valid_after(NO_END if days is None else now + dt.timedelta(days=days))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
             .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=False, key_cert_sign=False,

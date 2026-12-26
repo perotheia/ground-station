@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import binascii
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -302,42 +303,116 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
             "signature": base64.b64encode(raw).decode()}
 
 
-@_logged("a board's certificate on the API's word (until sec/G4a)")
-def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", caller: str = "", *, key: str = "",
-               **_kw) -> dict:
-    """STEP 1's RULE FOR A BOARD, KEPT UNTIL sec/G4a: the API asks for a unit's certificate at the host's door
-    and the signer believes it. sec/G4a puts a station's signed run in its place; then this function is gone.
-    A PERSON's certificate is no longer given here, by no door and for no key (person_certificate above).
-    As in step 1 it signs for who holds the API key, and for nobody else: the signer is given that key for
-    this one function only (GS_API_KEY), and without it in the signer's environment the relay is shut."""
-    import hmac
-    want = os.environ.get("GS_API_KEY", "")
-    if not want:
-        raise Refused("the relay is shut: the signer has no API key to ask for", 503)
-    if not hmac.compare_digest(key.encode(), want.encode()):
-        raise Refused("the API key is asked for here, as at the host's door", 401)
-    if role in certs.PERSON_ROLES or role in people.ROLES:
-        raise Refused("a person's certificate is given for a request signed with their listed SSH key "
-                      "(tools/operator-cert.sh); no key and no door buys it")
-    if door:
-        raise Refused("through the page no certificate is given on the API's word; a board's is made at the "
-                      "ground station's host")
-    if role in HOST_ROLES:
-        raise Refused(f"the role {role!r} is made at the host only, not by a request")
-    if role != "rig":
-        raise Refused("role must be 'rig'", 422)
-    if certs.reserved_name(name):
-        raise Refused("device_id: a reserved name of the fleet, made at the host only")
-    if people.named_like(fleet, name) is not None:
-        raise Refused("device_id: this is a listed person's name; a unit has a name of its own")
-    register.may_enter(fleet, name)                  # not a unit of another fleet, and not a revoked one
-    out = certs.issue(fleet, name, role, csr_pem, days=int(os.environ.get("GS_PKI_DAYS", "90")))
-    register.enter(fleet, name, "enrolled", serial=out["serial"], not_after=out["not_after"], key_sha256=certs.key_checksum(
-        x509.load_pem_x509_certificate(out["cert_pem"].encode()).public_key()))
-    store.log(fleet, "a board's certificate on the API's word (until sec/G4a)", f"{role} {name}, at the host's door",
-              True, device_id=name, role=role, serial=out["serial"], not_before=out["not_before"],
-              not_after=out["not_after"])
-    return out
+# ---- provisioning is a station's deed --------------------------------------------------------------------
+#
+# A board gets its certificate for a STATION's signed run and for nothing else: no key, no door and no
+# person's certificate buys one. The run is a text the station signs with its certificate's key:
+#   {"purpose": "provision-run", "fleet": F, "time": T, "nonce": N, "units": [names], "worker": name}
+# It is good for an hour and for the units it names. Unlike every other signed request it comes more than
+# once (once for each unit, and again when a play that failed after the signing is repeated), so its nonce
+# is not taken at the door. What "once" means for it is written into the unit's entry, in the register:
+# the run gives a unit ONE key, and after a run was used for a unit, one that is not newer gives it nothing.
+# Who carries the run here adds nothing to it; while the hour lasts the text is as good as the station's
+# word for those units, so it travels as a secret and is never written into a log.
+
+RUN_PURPOSE = "provision-run"
+RUN_S = 3600                    # a run is taken for an hour after its time
+RUN_UNITS = 64                  # and names so many units at most
+BOARD = "a board's certificate for a station's run"
+_WORKER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,62}")
+
+
+def run_fleet(text: bytes) -> str:
+    """The fleet a run names, read before anything is checked: only to know whose CA is asked. The text is
+    believed for nothing here; signed_text() compares it again with the fleet that was asked."""
+    try:
+        fleet = json.loads(text.decode("utf-8")).get("fleet")
+    except (UnicodeDecodeError, ValueError, AttributeError):
+        raise Refused("the signed text is not a JSON object", 422) from None
+    if not isinstance(fleet, str):
+        raise Refused("the run names no fleet", 422)
+    return store.good_fleet_name(fleet)
+
+
+def a_run(fleet: str, text: bytes, signature_b64: str, cert_pem: str) -> tuple[dict, dict]:
+    """Whose run this is and what it says: a certificate of this fleet with the role station, in its time
+    and not struck; its signature over exactly this text; the text for this purpose and fleet, within its
+    hour; the units and the worker well formed. Nothing is given and nothing is written here."""
+    if len(text) > MAX_TEXT:
+        raise Refused("the signed text is too long for a run", 422)
+    cert, who = check_certificate(fleet, cert_pem)
+    if who["role"] != "station":
+        raise Refused(f"a board is provisioned by a station: the run is signed with a station's certificate, "
+                      f"made at the host by the fleet owner; this certificate's role is {who['role']!r}")
+    f = signed_text(text, RUN_PURPOSE, fleet, RUN_S)
+    if not certs.verify_signature(cert.public_key(), _b64(signature_b64, "signature"), text):
+        raise Refused("the signature is not this certificate's over this text")
+    units, worker = f.get("units"), f.get("worker")
+    if (not isinstance(units, list) or not 1 <= len(units) <= RUN_UNITS or len(set(map(str, units))) != len(units)
+            or not all(isinstance(u, str) and store.good_unit_name(u) for u in units)):
+        raise Refused(f"units: the names of the units of this run, 1 to {RUN_UNITS}, each once", 422)
+    if not isinstance(worker, str) or not _WORKER.fullmatch(worker):
+        raise Refused("worker: the name of who stands at the station, for the record", 422)
+    return who, f
+
+
+def _the_unit_of_a_run(fleet: str, f: dict, unit: str, key_sha256: str = "") -> dict | None:
+    """May this run give this unit a certificate (for this key)? The unit's entry, or None for a new unit."""
+    if unit not in f["units"]:
+        raise Refused(f"the unit {unit!r} is not named in this run")
+    if certs.reserved_name(unit):
+        raise Refused("the unit's name is a reserved name of the fleet, made at the host only")
+    if people.named_like(fleet, unit) is not None:
+        raise Refused("the unit's name is a listed person's name; a unit has a name of its own")
+    register.may_enter(fleet, unit)                  # not a unit of another fleet, and not a revoked one
+    entry = store.unit(fleet, unit)
+    used = (entry or {}).get("run") or {}
+    if used.get("nonce") == f["nonce"]:
+        if key_sha256 and used.get("key_sha256") != key_sha256:
+            raise Refused("this run gave the unit a certificate already, for another key: a run gives a unit "
+                          "one key; the station signs a new run")
+    elif used and not f["time"] > int(used.get("time") or 0):
+        raise Refused("a run of a station that is not older than this one was used for this unit already: "
+                      "this one gives it nothing; the station signs a new run")
+    return entry
+
+
+@_logged("a station's run is asked about")
+def run_check(fleet: str, text: bytes, signature_b64: str, cert_pem: str, unit: str = "", **_kw) -> dict:
+    """For the API, before it starts a play: is this a station's run of this fleet, and (when a unit is
+    named) would it give that unit a certificate now? It gives nothing; a refusal is a line of the log."""
+    who, f = a_run(fleet, text, signature_b64, cert_pem)
+    entry = _the_unit_of_a_run(fleet, f, unit) if unit else None
+    return {"fleet": fleet, "station": who["name"], "worker": f["worker"], "units": f["units"],
+            "until": f["time"] + RUN_S, **({"unit": unit, "known": entry is not None} if unit else {})}
+
+
+@_logged(BOARD)
+def board_certificate(fleet: str, text: bytes, signature_b64: str, cert_pem: str, unit: str, csr_pem: str,
+                      **_kw) -> dict:
+    """A board's certificate, for a unit named in a station's run. Two cases: ENROLMENT, a unit that is in
+    no register; and RENEWAL AT A STATION, a unit that is active in this fleet's: the register takes the new
+    key and the former certificate is struck. The certificate has no end; what puts a board out is the
+    register (vaultctl unit-revoke). Station and worker are written with the use into the unit's entry."""
+    who, f = a_run(fleet, text, signature_b64, cert_pem)
+    if not isinstance(unit, str) or not store.good_unit_name(unit):
+        raise Refused("device_id: the unit's name", 422)
+    key = certs.key_checksum(certs.load_request(csr_pem, unit).public_key())
+    entry = _the_unit_of_a_run(fleet, f, unit, key)
+    out = certs.issue(fleet, unit, "rig", csr_pem, days=None)
+    former = (entry or {}).get("certificate_serial")
+    register.enter(fleet, unit, (entry or {}).get("lifecycle") or "enrolled", key_sha256=key, serial=out["serial"],
+                   not_after=out["not_after"],
+                   run={"station": who["name"], "worker": f["worker"], "nonce": f["nonce"], "time": f["time"],
+                        "key_sha256": key, "used": store.now().isoformat(timespec="seconds")})
+    by = f"station {who['name']}"
+    store.log(fleet, BOARD, by, True, device_id=unit, role="rig", serial=out["serial"], key_sha256=key,
+              worker=f["worker"], run=hashlib.sha256(f["nonce"].encode()).hexdigest()[:16],
+              case="renewal at a station" if entry else "enrolment", not_before=out["not_before"],
+              not_after=out["not_after"], **({"former": former} if former else {}))
+    if former and former != out["serial"]:
+        register.strike(fleet, former, f"replaced by a station's run for the unit {unit}", by=by)
+    return {**out, "station": who["name"], "worker": f["worker"], "case": "renewal" if entry else "enrolment"}
 
 
 FOLLOWED_PURPOSE = "unit-followed"
@@ -463,6 +538,9 @@ def host_cert(fleet: str, name: str, role: str, csr_pem: str) -> dict:
         store.log(fleet, what, AT_THE_HOST, False, "a name of a server of the ground station", device_id=name)
         raise Refused(f"{name!r} is a name of a server of the ground station: not a caller's; the page's "
                       "certificate is made by web-cert")
+    if role == "station" and (register.fleet_of(name) is not None or people.named_like(fleet, name) is not None):
+        store.log(fleet, what, AT_THE_HOST, False, "a unit's or a listed person's name", device_id=name)
+        raise Refused(f"{name!r} is a unit's or a listed person's name; a station has a name of its own")
     out = certs.issue(fleet, name, role, csr_pem, days=SERVICE_DAYS)
     store.log(fleet, what, AT_THE_HOST, True, device_id=name, role=role, serial=out["serial"],
               not_before=out["not_before"], not_after=out["not_after"])

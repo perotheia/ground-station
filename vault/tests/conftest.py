@@ -17,7 +17,6 @@ from cryptography.x509.oid import NameOID
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PEM = serialization.Encoding.PEM
-RELAY_KEY = "the-api-key-of-this-test"
 
 
 @pytest.fixture(autouse=True)
@@ -26,7 +25,7 @@ def vault(tmp_path, monkeypatch):
     v.mkdir(mode=0o700)
     monkeypatch.setenv("GS_VAULT_DIR", str(v))
     monkeypatch.setenv("GS_WEB_TLS_DIR", str(tmp_path / "web-tls"))
-    monkeypatch.setenv("GS_API_KEY", RELAY_KEY)       # for step 1's relay alone, until sec/G4a
+    monkeypatch.delenv("GS_API_KEY", raising=False)   # the signer asks for no key and has none
     for var in ("MENDER_SERVER", "MENDER_SERVER_HOST", "GS_RESERVED_NAMES", "GS_PKI_DAYS", "GS_PKI_OPERATOR_DAYS"):
         monkeypatch.delenv(var, raising=False)
     return v
@@ -49,6 +48,41 @@ def signed(key, purpose: str, fleet: str, **fields) -> tuple[bytes, str]:
     body.update(fields)
     text = json.dumps(body).encode()
     return text, base64.b64encode(key.sign(text, ec.ECDSA(hashes.SHA256()))).decode()
+
+
+def a_station(fleet: str, name: str = "station-1") -> tuple[object, str]:
+    """A station as the fleet owner makes one at the host: its key (made here, as on the station) and its
+    certificate. The same name again gives the same station a new key and certificate."""
+    from gs_vault import signer
+    key, csr = csr_for(name)
+    return key, signer.host_cert(fleet, name, "station", csr)["cert_pem"]
+
+
+def a_run(fleet: str, station, units, worker: str = "wim", **over) -> dict:
+    """A station's run for these units: the text, its signature, the station's certificate."""
+    key, cert_pem = station
+    text, sig = signed(key, "provision-run", fleet, units=list(units), worker=worker, **over)
+    return {"text": text, "signature_b64": sig, "cert_pem": cert_pem}
+
+
+_stations: dict = {}
+_times: dict = {}
+
+
+def board(fleet: str, unit: str, key=None, run: dict | None = None) -> tuple[object, dict]:
+    """A board's key and its certificate, by a station's run for that one unit (the station of the fleet is
+    made once for a test's vault)."""
+    import os
+    from gs_vault import signer
+    if run is None:
+        k = (os.environ["GS_VAULT_DIR"], fleet)
+        if k not in _stations:
+            _stations[k] = a_station(fleet, "station-of-the-test")
+        # a run for a unit must be newer than the one used for it before: a second apart, as a station's are
+        t = _times[(*k, unit)] = max(int(time.time()), _times.get((*k, unit), 0) + 1)
+        run = a_run(fleet, _stations[k], [unit], time=t)
+    key, csr = csr_for(unit, key)
+    return key, signer.board_certificate(fleet, unit=unit, csr_pem=csr, **run)
 
 
 def ssh_key(folder: Path, name: str = "key", kind: str = "ed25519") -> tuple[Path, str]:

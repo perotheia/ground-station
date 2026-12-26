@@ -39,7 +39,8 @@ def active(fleet: str, unit: str) -> None:
         raise Refused(f"the unit {unit!r} is revoked")
 
 
-def enter(fleet: str, unit: str, lifecycle: str, *, key_sha256: str, serial: str, not_after: str) -> dict:
+def enter(fleet: str, unit: str, lifecycle: str, *, key_sha256: str, serial: str, not_after: str,
+          run: dict | None = None) -> dict:
     """A board got a certificate of this fleet: its entry is made, or its key and certificate are written
     anew. A revoked unit and a unit of another fleet get nothing; the caller asks `may_enter` first."""
     old = store.unit(fleet, unit) or {}
@@ -47,6 +48,8 @@ def enter(fleet: str, unit: str, lifecycle: str, *, key_sha256: str, serial: str
              "certificate_serial": serial, "certificate_not_after": not_after,
              "vehicle": old.get("vehicle"), "lifecycle": lifecycle, "state": "active",
              "since": old.get("since") or store.now().isoformat(timespec="seconds")}
+    if run or old.get("run"):
+        entry["run"] = run or old["run"]       # the station's run that gave this certificate: station, worker, use
     store.write_unit(fleet, entry)
     return entry
 
@@ -90,7 +93,7 @@ def restore(fleet: str, unit: str, why: str = "") -> dict:
     return _set_state(fleet, unit, "active", "a unit is restored", why)
 
 
-def strike(fleet: str, serial: str, why: str = "") -> int:
+def strike(fleet: str, serial: str, why: str = "", by: str = AT_THE_HOST) -> int:
     """The fleet owner's deed: a certificate is struck by its serial number. From the next call on, the page
     and the signer refuse it. The number is read as `struck` reads it; a line is only ever added."""
     what = "a certificate is struck"
@@ -99,7 +102,7 @@ def strike(fleet: str, serial: str, why: str = "") -> int:
         if not re.fullmatch(r"[0-9a-f]{1,40}", word) or int(word, 16) == 0:
             raise Refused("a certificate's serial number: hexadecimal, as `vaultctl log` and openssl show it", 422)
     except Refused as e:
-        store.log(fleet, what, AT_THE_HOST, False, e.reason)
+        store.log(fleet, what, by, False, e.reason)
         raise
     number = int(word, 16)
     f = store.fleet_dir(fleet) / "register" / "struck"
@@ -107,5 +110,5 @@ def strike(fleet: str, serial: str, why: str = "") -> int:
     line = f"{number:x}  {store.now().isoformat(timespec='seconds')}  {words}".rstrip() + "\n"
     old = f.read_text() if f.exists() else ""
     store.write_atomic(f, (old + ("" if not old or old.endswith("\n") else "\n") + line).encode())
-    store.log(fleet, what, AT_THE_HOST, True, serial=f"{number:x}", **({"why": words} if words else {}))
+    store.log(fleet, what, by, True, serial=f"{number:x}", **({"why": words} if words else {}))
     return number

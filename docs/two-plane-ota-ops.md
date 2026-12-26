@@ -117,7 +117,8 @@ baseline (its FC nodes now run), supervisor restarts to adopt it.
 
 ### Several boards of one vehicle
 
-A board becomes part of a vehicle when it is added: Fleet, Add device, "one of several boards of a vehicle": the vehicle's
+A board becomes part of a vehicle when a station provisions it (`tools/station.py provision ... --vehicle N --number M
+--link IFACE`; Fleet, Add device shows the line, with "one of several boards of a vehicle"): the vehicle's
 number (1 to 9999, the same for all its boards), the board's number in it (0 = the master, with the shared store) and the
 network link between them. "Deploy runtime" keeps these. All boards need a runtime of 0.3.4 or later.
 

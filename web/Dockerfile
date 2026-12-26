@@ -16,7 +16,7 @@ COPY --from=build /web/dist /usr/share/nginx/html
 COPY nginx.conf.template /etc/nginx/templates/default.conf.template
 # One server block per fleet is written from this at the start (10-door-guard.sh), then the entrypoint
 # substitutes ${GS_API_KEY} in it like in the template above.
-COPY fleet-server.conf.in gs-ask-the-signer.conf /etc/nginx/
+COPY fleet-server.conf.in gs-ask-the-signer.conf gs-ask-the-signer-station.conf /etc/nginx/
 # Runs before nginx: no door on every interface, no door without a fleet's certificate, a block per fleet.
 COPY --chmod=0755 10-door-guard.sh /docker-entrypoint.d/10-door-guard.sh
 # how often one address may ask at the open place (nginx.conf.template)

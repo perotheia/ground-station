@@ -18,7 +18,7 @@ from pathlib import Path
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from .. import vault_client
+from .. import stationrun, vault_client
 
 log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/pki", tags=["pki"])
@@ -33,11 +33,11 @@ OWN_CERT_HELP = ("the ground station has no certificate of its own for the fleet
                  "docker compose exec -T gs-api python -m gs_api.hostpki take-cert {fleet}")
 
 
-class SignRequest(BaseModel):
+class BoardRequest(BaseModel):
     model_config = {"extra": "forbid"}
     device_id: str
-    csr_pem: str
-    role: str = "rig"
+    csr_pem: str            # the board's request, made on the board; its key never leaves it
+    run: str = ""           # the station's signed run, as it travels (gs_api/stationrun.py)
 
 
 @router.get("/ca")
@@ -78,18 +78,25 @@ def fleets() -> dict:
     return vault_client.ask("GET", "/v1/fleets")
 
 
-@router.post("/sign")
-def sign(req: SignRequest, x_gs_door: str = Header(default=""), x_gs_caller: str = Header(default=""),
-         x_gs_fleet: str = Header(default="")) -> dict:
-    """A board's certificate at the host's door, asked of the signer with the page's marks as they came.
+@router.post("/board-certificate")
+def board_certificate(req: BoardRequest, x_gs_door: str = Header(default="")) -> dict:
+    """A board's certificate, for a unit named in a STATION's signed run: colony's play sends the board's
+    request here with the run it was started with. The API carries it to the signer and adds nothing: not
+    the key that opened this door, not the door, not the caller's name. The signer checks the station's
+    certificate, its signature, the hour and the units (vault: signer.board_certificate).
 
-    STEP 1's RULE FOR A BOARD, UNTIL sec/G4a: the signer still takes the API's word here (signer.relay_sign);
-    then a board is asked for by a station's signed run, and this route is gone. A PERSON's certificate is not
-    given here any more, by no door and for no key: a person proves their listed SSH key at the page's open
-    place (tools/operator-cert.sh, POST /vault/person-certificate), and the signer answers them itself."""
-    return vault_client.ask("POST", "/v1/relay-sign", {
-        "fleet": x_gs_fleet, "device_id": req.device_id, "csr_pem": req.csr_pem, "role": req.role,
-        "door": x_gs_door, "caller": x_gs_caller}, with_key=True)
+    The route /api/pki/sign, which signed for who held the API key, is gone: since step 2 that key obtains
+    no signature anywhere. A person's certificate is asked at the page's open place with their listed SSH
+    key (tools/operator-cert.sh).
+
+    Not by the page: the play asks from the ground station's own network. While its hour lasts a run is as
+    good as the station's word, so the place where it buys a certificate is not opened to everybody who
+    holds a person's certificate."""
+    if x_gs_door:
+        raise HTTPException(status_code=403, detail="a board's certificate is asked by the play that provisions "
+                            "it, at the ground station's own door; by the page nothing is signed")
+    return vault_client.ask("POST", "/v1/board-certificate",
+                            {**stationrun.unpack(req.run), "device_id": req.device_id, "csr_pem": req.csr_pem})
 
 
 def own_dir(fleet: str) -> Path:

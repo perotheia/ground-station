@@ -2,8 +2,8 @@
 
 > **Design record, not a description of today's UI.** Built since, as `web/src` shows: the five
 > views Deployment, Fleet, Releases, Distributions, Rollouts (`web/src/views/`; there is no `Devices.jsx` or
-> `Vendoring.jsx`). Section 4's "Connect Device" is not in the UI: a board comes in through **Add device**
-> (`web/src/components/AddDeviceModal.jsx`).
+> `Vendoring.jsx`). Section 4's "Connect Device" is not in the UI: a board comes in through a station's run
+> (`tools/station.py provision`), and **Add device** (`web/src/components/AddDeviceModal.jsx`) only shows that command.
 
 > **Status:** design / backlog · **Scope:** day-2 fleet-operator surface for the
 > Theia OTA stack (colony + Mender + S3 planes). Cross-checked against

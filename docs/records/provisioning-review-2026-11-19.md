@@ -2,6 +2,10 @@
 
 > A record of that day, kept as written. It is not current documentation; device and host names are placeholders.
 
+> **The Add device form is gone** (security model, step 2, G4a): a board is provisioned by a station of the fleet,
+> with `tools/station.py provision`; the page's Add device only shows that command. How provisioning goes now:
+> `docs/INSTALL-FLEET-HOST.md`, step 3, "STATIONS".
+
 Evidence: the code of ground-station, colony and theia on 2026-11-19, and today's real enrollment of the
 BeagleBone AI-64 (`ai64-rig`, Debian 13) and the SK-TDA4VM (`sk-rig`, Arago) through the GS on the fleet host.
 This is a proposal: nothing below is rebuilt without the user's OK.

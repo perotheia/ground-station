@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import pytest
 
-from conftest import KEY
-from vaulthelp import a_vault, host_cert, person_cert, web_cert
+from conftest import KEY, A_RUN
+from vaulthelp import a_vault, host_cert, person_cert, web_cert, a_station, run_word
 
 from gs_vault.store import Refused
 
@@ -40,31 +40,55 @@ def _role_of(cert_pem: str) -> tuple[str, str, list[str]]:
 @pytest.fixture
 def signer(tmp_path, monkeypatch):
     a_vault(tmp_path, monkeypatch)       # the vault with the fleet "main", and the signer behind the API
+    a_station()                          # and the station that the fleet owner made at the host
     from fastapi.testclient import TestClient
     from gs_api.app import create_app
     return TestClient(create_app())
 
 
-def _sign(c, device_id: str, role: str | None, headers=KEY):
-    body = {"device_id": device_id, "csr_pem": _csr(device_id)}
-    if role is not None:
+def _sign(c, device_id: str, role: str | None, headers=KEY, run: str | None = None):
+    """A board's certificate as colony's play asks for it: the board's request and a station's run that names
+    the unit. The route gives a board's certificate and no other: a `role` in the body is a field it does
+    not know."""
+    body = {"device_id": device_id, "csr_pem": _csr(device_id),
+            "run": run_word([device_id]) if run is None else run}
+    if role not in (None, "rig"):
         body["role"] = role
-    return c.post("/api/pki/sign", json=body, headers=headers)
+    return c.post("/api/pki/board-certificate", json=body, headers=headers)
+
+
+def _given(c) -> list[dict]:
+    """What the fleet's CA gave, but for the station of these tests (made at the host by the fixture)."""
+    return [r for r in c.get("/api/pki/issued", headers=KEY).json()["issued"] if r.get("device_id") != "station-01"]
 
 
 @pytest.mark.parametrize("role", ["operator", "service", "release"])
-@pytest.mark.parametrize("marks", [{}, {"X-GS-Door": "page", "X-GS-Fleet": "main", "X-GS-Caller": "alice"},
+@pytest.mark.parametrize("marks", [{}, {"X-GS-Door": "page", "X-GS-Fleet": "main", "X-GS-Caller": "alice", "X-GS-Role": "operator"},
                                    {"X-GS-Caller": "alice"}])
 def test_the_key_buys_no_persons_certificate_by_any_door(signer, role, marks, tmp_path):
-    """Step 2, line 9, for people: `/api/pki/sign` with the key gives no person's certificate, at the host's
-    door or by the page, for a new person or for one who is listed and holds a certificate."""
+    """Step 2, line 9: the API key gives no person's certificate, at the host's door or by the page, for a
+    new person or for one who is listed and holds a certificate; also not with a station's run beside it."""
     for listed in (False, True):
         if listed:
             person_cert(tmp_path, "alice", roles=("operator", "service", "release"))
         before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
-        r = _sign(signer, "alice", role, headers={**KEY, **marks})
-        assert r.status_code == 403 and "listed SSH key" in r.json()["detail"], r.text
+        for run in (None, "", A_RUN):
+            r = _sign(signer, "alice", role, headers={**KEY, **marks}, run=run)
+            assert r.status_code in (403, 422) and "cert_pem" not in r.json(), r.text
+        assert signer.get("/api/pki/sign", headers=KEY).status_code == 404
+        r = signer.post("/api/pki/sign", json={"device_id": "alice", "csr_pem": _csr("alice"), "role": role}, headers={**KEY, **marks})
+        assert r.status_code in (403, 404, 405), r.text                    # the route that signed for the key is gone
         assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
+
+
+def test_the_key_alone_buys_no_boards_certificate_either(signer):
+    """Step 2's last line for the key: it obtains no signature anywhere, the host's door included. Without a
+    station's run, with a word that is none, with a run for another unit: nothing."""
+    for run in ("", A_RUN, "not-a-run", run_word(["unit-0002"])):
+        r = _sign(signer, "unit-0001", "rig", run=run)
+        assert r.status_code in (403, 422) and "cert_pem" not in r.json(), (run[:12], r.text)
+    assert "station" in _sign(signer, "unit-0001", "rig", run="").json()["detail"]
+    assert _given(signer) == []
 
 
 @pytest.mark.parametrize("role", ["rig", None])
@@ -80,9 +104,8 @@ def test_network_roles_are_signed(signer, role):
 def test_host_only_roles_are_refused_over_the_network(signer, role):
     """The API key does not buy the ground station's own role, nor a station's."""
     r = _sign(signer, "unit-0001", role)
-    assert r.status_code == 403, r.text
-    assert "host" in r.json()["detail"]
-    assert not any(row["role"] == role for row in signer.get("/api/pki/issued", headers=KEY).json()["issued"])
+    assert r.status_code == 422 and "cert_pem" not in r.json(), r.text     # the route knows no role: a board's only
+    assert not any(row["role"] == role for row in _given(signer))
 
 
 @pytest.mark.parametrize("role", ["rig"])
@@ -92,7 +115,7 @@ def test_a_name_with_a_line_break_is_not_a_name(signer, name, role):
     reserved names and was signed. The whole text must be the name."""
     r = _sign(signer, name, role)
     assert r.status_code == 422, r.text
-    assert not signer.get("/api/pki/issued", headers=KEY).json()["issued"]
+    assert not _given(signer)
 
 
 @pytest.mark.parametrize("role", ["rig", "operator", "gs"])
@@ -102,16 +125,21 @@ def test_reserved_names_are_refused_with_any_role(signer, name, role):
     """`fleet-gs` is the name com's tables know the ground station by; `<role>.fleet.theia` is the name a client
     checks a server of that role by. Neither is a unit's or a person's name."""
     r = _sign(signer, name, role)
-    assert r.status_code == 403, r.text
-    assert not signer.get("/api/pki/issued", headers=KEY).json()["issued"]
+    assert r.status_code == (403 if role == "rig" else 422), r.text
+    assert not _given(signer)
 
 
 def test_unknown_role_is_not_a_role(signer):
     assert _sign(signer, "unit-0001", "root").status_code == 422
 
 
-def test_no_key_no_signature(signer):
-    assert _sign(signer, "unit-0001", "rig", headers={}).status_code == 401
+def test_the_key_is_not_asked_the_stations_run_is(signer):
+    """colony's play holds no key of the host: at the host's door the board's certificate is asked without
+    one, and only the station's run buys it."""
+    assert _sign(signer, "unit-0001", "rig", headers={}).status_code == 200
+    r = signer.post("/api/pki/board-certificate", json={"device_id": "unit-0002", "csr_pem": _csr("unit-0002")})
+    assert r.status_code == 403 and "station" in r.json()["detail"]
+    assert signer.get("/api/devices").status_code == 401             # every other call still asks the key
 
 
 def test_the_ground_stations_own_certificate_is_the_owners_first_and_then_renewed_by_its_own_proof(signer, monkeypatch):
@@ -135,7 +163,7 @@ def test_the_ground_stations_own_certificate_is_the_owners_first_and_then_renewe
     assert second != first and key2 != key and _role_of(second.decode())[:2] == ("fleet-gs", "gs")
     monkeypatch.setattr(pki, "RENEW_BELOW", dt.timedelta(days=15))
     assert pki.gs_client_identity()[2] == second
-    rows = signer.get("/api/pki/issued", headers=KEY).json()["issued"]
+    rows = _given(signer)
     assert [(r["device_id"], r["role"], r["for"]) for r in rows] == [
         ("fleet-gs", "gs", "at the host"), ("fleet-gs", "gs", "gs fleet-gs")]
 
@@ -211,7 +239,7 @@ def test_the_host_signs_the_host_roles_and_nothing_else(signer, monkeypatch, cap
 
 def _by_the_page(caller: str) -> dict:
     """The headers gs-web sets on a call it lets through (web/nginx.conf.template)."""
-    return {**KEY, "X-GS-Door": "page", "X-GS-Caller": caller}
+    return {**KEY, "X-GS-Door": "page", "X-GS-Fleet": "main", "X-GS-Caller": caller, "X-GS-Role": "operator"}
 
 
 @pytest.mark.parametrize("device_id, role", [("alice", "operator"),      # their own (step 1 gave this one)
@@ -221,8 +249,10 @@ def _by_the_page(caller: str) -> dict:
                                              ("alice", "gs"), ("fleet-gs", "operator")])
 def test_by_the_page_nothing_is_signed(signer, device_id, role):
     before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
-    r = _sign(signer, device_id, role, headers=_by_the_page("alice"))
-    assert r.status_code == 403, r.text
+    r = _sign(signer, device_id, role, headers=_by_the_page("alice"))     # (with a station's good run for that name)
+    assert r.status_code in (403, 422) and "cert_pem" not in r.json(), r.text
+    r = _sign(signer, device_id, None, headers={**_by_the_page("station-01"), "X-GS-Role": "station"})
+    assert r.status_code == 403, r.text                                    # a station's certificate opens one call, not this
     assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
 
 
@@ -230,12 +260,13 @@ def test_by_the_page_nothing_is_signed(signer, device_id, role):
                                      {"X-GS-Door": "page", "X-GS-Caller": ""},
                                      {"X-GS-Door": "anything", "X-GS-Caller": "bob"}])  # any mark is the page's
 def test_a_marked_call_without_the_callers_own_name_is_refused(signer, headers):
-    assert _sign(signer, "alice", "operator", headers={**KEY, **headers}).status_code == 403
+    assert _sign(signer, "alice", "operator", headers={**KEY, **headers}).status_code in (403, 422)
+    assert _sign(signer, "unit-0001", "rig", headers={**KEY, **headers}).status_code == 403
 
 
 def test_at_the_hosts_door_a_board_is_signed_and_no_person(signer):
-    """No mark: the host's door (the key). Until sec/G4a a board's certificate; a person's no longer."""
-    assert _sign(signer, "bob", "operator").status_code == 403
+    """No mark: the host's door, where colony's play asks. A board's certificate for a station's run; no person's."""
+    assert _sign(signer, "bob", "operator").status_code == 422
     assert _sign(signer, "unit-0001", "rig").status_code == 200
     # a name alone, without the page's mark, narrows nothing and widens nothing
     assert _sign(signer, "unit-0002", "rig", headers={**KEY, "X-GS-Caller": "alice"}).status_code == 200
@@ -262,7 +293,7 @@ def test_the_names_of_the_stations_servers_are_given_to_nobody(signer, monkeypat
     assert r.status_code == 403, r.text
     with pytest.raises(Refused):                                          # and it is no person's name either
         person_cert(tmp_path, name)
-    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == 0
+    assert _given(signer) == []
 
 
 def test_what_the_page_answers_by_is_given_to_nobody(signer, tmp_path):
@@ -284,7 +315,7 @@ def test_what_the_page_answers_by_is_given_to_nobody(signer, tmp_path):
 def test_a_name_with_a_dot_at_the_end_or_an_empty_label_is_refused(signer, role, name):
     r = _sign(signer, name, role)
     assert r.status_code in (403, 422), r.text
-    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == 0
+    assert _given(signer) == []
 
 
 def test_the_host_command_gives_a_servers_name_to_nobody_either(signer):
@@ -314,8 +345,8 @@ def _handshake(tmp_path, signer, name: str, role: str) -> None:
     d = tmp_path / f"{role}-{name}"
     d.mkdir()
     if role == "rig":
-        r = signer.post("/api/pki/sign", headers=KEY, json={
-            "device_id": name, "role": role, "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode()}).json()
+        r = signer.post("/api/pki/board-certificate", headers=KEY, json={
+            "device_id": name, "run": run_word([name]), "csr_pem": csr.public_bytes(serialization.Encoding.PEM).decode()}).json()
         (d / "key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                   serialization.NoEncryption()))
     else:                                    # a person's: by their signed request

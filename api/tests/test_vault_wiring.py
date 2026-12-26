@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from conftest import KEY
-from vaulthelp import REPO, a_vault
+from vaulthelp import REPO, a_station, a_vault, run_word
 
 
 @pytest.fixture
@@ -48,25 +48,33 @@ def test_no_file_of_the_api_the_fleet_tools_or_the_page_opens_a_fleets_key():
     assert pki.count("load_pem_private_key") == 1 and "(d / OWN_KEY).read_bytes()" in pki
 
 
-def test_a_certificate_is_of_the_fleet_that_the_page_named(api):
+def _board(api, unit: str, run: str, headers=KEY):
+    return api.post("/api/pki/board-certificate", json={"device_id": unit, "csr_pem": _csr(unit), "run": run}, headers=headers)
+
+
+def test_a_boards_certificate_is_of_the_fleet_that_the_stations_run_names(api):
+    """Each fleet has its station; the fleet of a board's certificate is the one whose station signed the
+    run. Nothing the carrier says changes it."""
     from cryptography import x509
     cas = {f: x509.load_pem_x509_certificate(api.get(f"/api/pki/ca?fleet={f}", headers=KEY).json()["ca_pem"].encode())
            for f in ("main", "second")}
     assert cas["main"].subject != cas["second"].subject
     for fleet, unit in (("main", "unit-7"), ("second", "unit-8")):
-        r = api.post("/api/pki/sign", json={"device_id": unit, "role": "rig", "csr_pem": _csr(unit)},
-                     headers={**KEY, "X-GS-Fleet": fleet})
-        assert r.status_code == 200, r.text
+        r = _board(api, unit, run_word([unit], fleet), headers={**KEY, "X-GS-Fleet": "main"})     # (the header is not asked)
+        assert r.status_code == 200 and r.json()["fleet"] == fleet, r.text
         x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas[fleet])
-    body = {"device_id": "unit-7", "role": "rig", "csr_pem": _csr("unit-7")}
-    r = api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": "second"})     # a unit is of ONE fleet (G8)
+    r = _board(api, "unit-7", run_word(["unit-7"], "second"))                 # a unit is of ONE fleet (G8)
     assert r.status_code == 403 and "another fleet" in r.json()["detail"]
-    r = api.post("/api/pki/sign", json=body, headers=KEY)                # no fleet named: the station's first
-    x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas["main"])
-    assert api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": "nope"}).status_code == 404
+    # a station of one fleet signs nothing for another: its certificate is not that fleet's
+    r = _board(api, "unit-9", run_word(["unit-9"], "second", station=a_station("main")))
+    assert r.status_code == 403 and "cert_pem" not in r.json(), r.text
+    r = _board(api, "unit-9", run_word(["unit-9"], "nope", station=a_station("main")))
+    assert r.status_code == 404, r.text
 
 
-def test_the_signer_is_asked_with_the_api_key_for_the_relay_and_for_nothing_else(api, monkeypatch):
+def test_the_signer_is_asked_with_no_key_at_all(api, monkeypatch):
+    """Since sec/G4a nothing of the signer asks for the API key, and the API sends it nowhere: also when a
+    caller's own headers carry one."""
     from gs_api import vault_client
     seen = []
     real = vault_client.transport
@@ -76,16 +84,12 @@ def test_the_signer_is_asked_with_the_api_key_for_the_relay_and_for_nothing_else
         return real(method, path, body, headers)
     monkeypatch.setattr(vault_client, "transport", spy)
     api.get("/api/pki/ca", headers=KEY), api.get("/api/pki/fleets", headers=KEY), api.get("/api/pki/issued", headers=KEY)
-    assert api.post("/api/pki/sign", json={"device_id": "unit-1", "csr_pem": _csr("unit-1")}, headers=KEY).status_code == 200
+    assert _board(api, "unit-1", run_word(["unit-1"])).status_code == 200
     assert [(p, sorted(h)) for p, h in seen] == [("/v1/ca", []), ("/v1/fleets", []), ("/v1/issued", []),
-                                                 ("/v1/relay-sign", ["X-GS-Key"])]
-    # who reaches the signer without the key, or with another, gets nothing (the test's signer runs in this
-    # process and has this environment, so the caller's key is changed on the way)
-    for other in ({}, {"X-GS-Key": "another"}):
-        monkeypatch.setattr(vault_client, "transport", lambda m, p, b=None, h=None: real(m, p, b, other))
-        r = api.post("/api/pki/sign", json={"device_id": "unit-2", "csr_pem": _csr("unit-2")}, headers=KEY)
-        assert r.status_code == 401, r.text
-    monkeypatch.setattr(vault_client, "transport", real)
+                                                 ("/v1/board-certificate", [])]
+    assert KEY["X-GS-Key"] not in json.dumps([[p, h, ] for p, h in seen])
+    assert "GS_API_KEY" not in (REPO / "api/gs_api/vault_client.py").read_text()
+    assert api.post("/api/pki/sign", json={"device_id": "unit-2", "csr_pem": _csr("unit-2")}, headers=KEY).status_code in (404, 405)
     assert "unit-2" not in [row["device_id"] for row in api.get("/api/pki/issued", headers=KEY).json()["issued"]]
 
 
@@ -119,7 +123,7 @@ def test_when_the_signer_is_away_the_api_says_so_and_signs_nothing(api, monkeypa
         raise HTTPException(status_code=503, detail=f"{vault_client.DOWN}: connection refused")
     monkeypatch.setattr(vault_client, "transport", away)
     for r in (api.get("/api/pki/ca", headers=KEY),
-              api.post("/api/pki/sign", json={"device_id": "unit-1", "csr_pem": _csr("unit-1")}, headers=KEY)):
+              _board(api, "unit-1", run_word(["unit-1"]))):
         assert r.status_code == 503 and "gs-vault" in r.json()["detail"]
     assert api.get("/api/health").status_code == 200
 

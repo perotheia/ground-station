@@ -5,7 +5,8 @@ import json
 
 import pytest
 
-from conftest import RELAY_KEY, cert_from, csr_for, old_station
+import conftest
+from conftest import cert_from, csr_for, old_station
 from gs_vault import certs, signer, store, vaultctl
 from gs_vault.store import AT_THE_HOST, Refused
 
@@ -54,7 +55,7 @@ def test_a_certificate_from_before_is_the_moved_fleets(vault, old):
     person = cert_from(old["ca_key"], old["ca_crt"], "ada", "operator")
     signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=True)
     assert signer.check("main", board)["role"] == "rig" and signer.check("main", person)["name"] == "ada"
-    new = signer.relay_sign("main", "car9", "rig", csr_for("car9")[1], key=RELAY_KEY)          # and the same CA signs on
+    new = conftest.board("main", "car9")[1]                                    # and the same CA signs on
     assert new["ca_pem"].encode() == (old["ca_dir"] / "ca.crt").read_bytes()
 
 

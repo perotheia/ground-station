@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from fastapi.testclient import TestClient
 
-from conftest import PEM, RELAY_KEY, csr_for, old_station, person_request, signed, ssh_key, ssh_sign
+from conftest import PEM, csr_for, old_station, person_request, signed, ssh_key, ssh_sign
 from gs_vault import signer, store
 from gs_vault.app import app
 from gs_vault.store import Refused
@@ -214,14 +214,14 @@ def test_no_service_station_or_key_of_the_ground_station_obtains_a_release_signa
         for body in ({"text": text.decode(), "signature": sig, "manifest": b64},
                      {"text": text.decode(), "signature": sig, "manifest": b64, "cert_pem": cert},
                      {"fleet": "a", "text": text.decode(), "signature": sig, "cert_pem": cert, "manifest": b64}):
-            r = http.post("/v1/release-signature", json=body, headers={"X-GS-Key": RELAY_KEY, "X-GS-Fleet": "a"})
+            r = http.post("/v1/release-signature", json=body, headers={"X-GS-Key": "any-key", "X-GS-Fleet": "a"})
             assert r.status_code == 422 and "signature" not in r.json(), r.text
         with pytest.raises(Refused):
             signer.release_signature("a", text, sig, m)
     # the API key alone, at any route of the signer
-    for path in ("/v1/release-signature", "/v1/relay-sign", "/v1/renew"):
+    for path in ("/v1/release-signature", "/v1/board-certificate", "/v1/provision-run", "/v1/renew"):
         r = http.post(path, json={"fleet": "a", "manifest": b64, "artifact": "app-1.2.3-arm64", "role": "release",
-                                  "device_id": "rita", "csr_pem": csr_for("rita")[1]}, headers={"X-GS-Key": RELAY_KEY})
+                                  "device_id": "rita", "csr_pem": csr_for("rita")[1]}, headers={"X-GS-Key": "any-key"})
         assert r.status_code in (403, 422) and "signature" not in r.json(), (path, r.text)
     assert not [r for r in store.log_lines("a") if r["what"] == "a release signature" and r["result"] == "given"]
 

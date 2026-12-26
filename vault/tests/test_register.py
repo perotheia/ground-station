@@ -7,7 +7,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-from conftest import RELAY_KEY, csr_for, person_request, signed, ssh_key
+from conftest import board, csr_for, person_request, signed, ssh_key
 from gs_vault import register, signer, store, vaultctl
 from gs_vault.app import app
 from gs_vault.store import Refused
@@ -17,11 +17,6 @@ from gs_vault.store import Refused
 def fleets(vault):
     signer.fleet_new("a")
     signer.fleet_new("b")
-
-
-def board(fleet: str, name: str):
-    key, csr = csr_for(name)
-    return key, signer.relay_sign(fleet, name, "rig", csr, key=RELAY_KEY)
 
 
 def person(tmp_path, fleet: str, name: str, role: str = "operator") -> dict:
@@ -53,9 +48,8 @@ def test_a_boards_certificate_makes_its_entry_in_the_fleets_register(fleets):
 
 def test_a_unit_is_of_one_fleet(fleets):
     board("a", "rig-1")
-    key, csr = csr_for("rig-1")
     with pytest.raises(Refused, match="a unit of another fleet"):
-        signer.relay_sign("b", "rig-1", "rig", csr, key=RELAY_KEY)
+        board("b", "rig-1")
     assert store.unit("b", "rig-1") is None and register.fleet_of("rig-1") == "a"
 
 
@@ -88,8 +82,9 @@ def test_a_revoked_unit_gets_nothing_and_its_certificate_is_let_in_nowhere(fleet
     # restored: active again, and it gets a certificate again
     assert vaultctl.main(["unit-restore", "a", "rig-1"]) == 0 and "accepts it there again" in capsys.readouterr().out
     assert store.unit("a", "rig-1")["state"] == "active" and signer.check("a", out["cert_pem"])["name"] == "rig-1"
-    board("a", "rig-1")
-    assert store.log_lines("a")[-2]["what"] == "a unit is restored"
+    board("a", "rig-1")              # (a renewal at a station: its line, and the former certificate's strike)
+    assert [r["what"] for r in store.log_lines("a")][-3:] == [
+        "a unit is restored", "a board's certificate for a station's run", "a certificate is struck"]
 
 
 def test_a_boards_certificate_without_an_entry_is_let_in_nowhere(fleets):

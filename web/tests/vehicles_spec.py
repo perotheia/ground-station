@@ -36,6 +36,20 @@ def update(page, name, artifact):
     return d
 
 
+def station(name, address, user="debian", role="master", run="a-stations-run", **place):
+    """What tools/station.py sends: POST /api/rigs with the run it signed (the mock does not check the signature)."""
+    import json
+    import urllib.error
+    body = {"name": name, "address": address, "user": user, "role": role, "run": run, **place}
+    req = urllib.request.Request(r.BASE + "api/rigs", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req) as res:
+            return res.status, json.loads(res.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read() or b"{}")
+
+
 def mock(what):
     urllib.request.urlopen(r.BASE + "__mock/" + what)
 
@@ -62,17 +76,22 @@ def run():
         m.locator("input[name=name]").fill("car-c")
         m.locator("input[name=address]").fill("10.0.0.153")
         m.locator("input[name=several]").check()
-        add = m.get_by_role("button", name="Add device")
-        add.click()
-        check("a board of a vehicle needs the vehicle's number", "vehicle: a number" in m.inner_text())
+        check("a board of a vehicle needs the vehicle's number", "vehicle: a number" in m.get_by_test_id("station-command-why").inner_text())
         m.locator("input[name=vehicle]").fill("4801")
         m.locator("input[name=number]").fill("1")
-        add.click()
-        expect(m.get_by_test_id("preflight-invalid")).to_be_visible(timeout=5000)
-        check("a number is there once: refused, and by whom", "car-b" in m.inner_text(), m.inner_text())
+        cmd = m.get_by_test_id("station-command").input_value(timeout=5000)
+        check("the station's command places the board", cmd.endswith("--vehicle 4801 --number 1 --link eth0") and "--role" not in cmd, cmd)
         shot(page, "add-board")
-        m.locator("input[name=number]").fill("2")
-        add.click()
+        m.get_by_role("button", name="Close").click()
+        status, body = station("car-c", "10.0.0.153", role="zonal", tipc_netid=4801, machine_instance=1, tipc_bearer="eth0")
+        check("a number is there once: refused, and by whom", status == 422 and "car-b" in body.get("detail", ""), body)
+        status, body = station("car-c", "10.0.0.153", role="zonal", tipc_netid=4801, machine_instance=2, tipc_bearer="eth0")
+        check("the station's run for the third board is taken", status == 202, body)
+        page.reload()
+        expect(page.get_by_test_id("run-drawer").locator("h3")).to_contain_text("car-c", timeout=10000)
+        check("the page finds the station's run", True)
+        page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
+        nav(page, "Fleet")
         expect(page.get_by_test_id("vehicle-of-car-c")).to_have_text("vehicle 4801 · zonal-2", timeout=10000)
         check("the third board is one of the vehicle", True)
         urllib.request.urlopen(urllib.request.Request(r.BASE + "__mock/reset", method="POST"))

@@ -1,13 +1,15 @@
 """The signer's routes: no key opens them, and none of them is a deed of the fleet owner (step 2, lines 2, 3)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
 
 from conftest import csr_for, signed
-from gs_vault import signer
+from gs_vault import signer, store
 from gs_vault.app import app
 
 
@@ -18,8 +20,8 @@ def http(vault):
 
 def test_the_routes_are_these_and_no_deed_of_the_host_is_among_them(http):
     routes = sorted((r.path, sorted(r.methods - {"HEAD"})) for r in app.routes)
-    assert routes == [("/healthz", ["GET"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
-                      ("/v1/issued", ["GET"]), ("/v1/person-certificate", ["POST"]), ("/v1/relay-sign", ["POST"]),
+    assert routes == [("/healthz", ["GET"]), ("/v1/board-certificate", ["POST"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
+                      ("/v1/issued", ["GET"]), ("/v1/person-certificate", ["POST"]), ("/v1/provision-run", ["POST"]),
                       ("/v1/release-key", ["GET"]), ("/v1/release-signature", ["POST"]), ("/v1/renew", ["POST"]),
                       ("/v1/unit-followed", ["POST"]), ("/v1/units", ["GET"])]
     for path in ("/v1/fleet-new", "/v1/fleets/a", "/v1/cert", "/v1/web-cert", "/v1/move-in", "/v1/people", "/v1/log",
@@ -73,13 +75,47 @@ def test_with_no_fleet_the_page_is_told_that_the_signer_cannot_say(http):
     assert http.get("/v1/check", headers={"X-Client-Cert": "x"}).status_code == 503
 
 
-def test_the_relay_by_the_route_asks_for_the_api_key(http):
-    from conftest import RELAY_KEY
+def test_the_relay_is_gone_and_no_key_buys_a_boards_certificate(http, monkeypatch):
+    """Step 2's last line for the API key: it obtains no signature anywhere. The route that signed for who
+    held it is not there, the signer reads no key from its environment, and the route in its place gives a
+    board's certificate for a station's run only."""
     signer.fleet_new("a")
+    monkeypatch.setenv("GS_API_KEY", "the-key-of-the-api")          # even with one in the signer's hands
     body = {"fleet": "a", "device_id": "unit-9", "role": "rig", "csr_pem": csr_for("unit-9")[1]}
-    assert http.post("/v1/relay-sign", json=body).status_code == 401
-    assert http.post("/v1/relay-sign", json=body, headers={"X-GS-Key": "guess"}).status_code == 401
-    assert http.post("/v1/relay-sign", json=body, headers={"X-GS-Key": RELAY_KEY}).status_code == 200
+    for headers in ({}, {"X-GS-Key": "the-key-of-the-api"}):
+        assert http.post("/v1/relay-sign", json=body, headers=headers).status_code == 404
+        for path in ("/v1/board-certificate", "/v1/provision-run"):
+            r = http.post(path, json=body, headers=headers)
+            assert r.status_code == 422 and "cert_pem" not in r.json(), r.text
+            r = http.post(path, json={"text": "{}", "signature": "", "cert_pem": "", "device_id": "unit-9",
+                                      "csr_pem": body["csr_pem"]}, headers={**headers, "X-GS-Fleet": "a"})
+            assert r.status_code in (403, 422) and "cert_pem" not in r.json(), r.text
+    assert signer.issued("a") == [] and store.unit("a", "unit-9") is None
+    src = "".join(f.read_text() for f in (Path(signer.__file__).parent).glob("*.py"))
+    assert "GS_API_KEY" not in src and "x_gs_key" not in src and "relay" not in src.lower()
+
+
+def test_a_stations_run_by_the_routes(http):
+    """The two routes as the API uses them: the check before a play, then the board's certificate. The
+    fleet is the one the run names; by the page the block names it too, and another fleet's run is refused."""
+    from conftest import a_run, a_station
+    signer.fleet_new("a")
+    signer.fleet_new("b")
+    run = a_run("b", a_station("b"), ["unit-9", "unit-10"])
+    body = {"text": run["text"].decode(), "signature": run["signature_b64"], "cert_pem": run["cert_pem"]}
+    r = http.post("/v1/provision-run", json={**body, "device_id": "unit-9"})
+    assert r.status_code == 200 and r.json()["fleet"] == "b" and r.json()["station"] == "station-1", r.text
+    assert r.json()["units"] == ["unit-9", "unit-10"] and r.json()["known"] is False and r.json()["worker"] == "wim"
+    assert http.post("/v1/provision-run", json={**body, "device_id": "unit-11"}).status_code == 403
+    assert http.post("/v1/provision-run", json=body, headers={"X-GS-Fleet": "a"}).status_code == 403
+    assert store.unit("b", "unit-9") is None                                    # the check gave nothing
+    key, csr = csr_for("unit-9")
+    r = http.post("/v1/board-certificate", json={**body, "device_id": "unit-9", "csr_pem": csr}, headers={"X-GS-Fleet": "a"})
+    assert r.status_code == 403 and "fleet" in r.json()["detail"]
+    r = http.post("/v1/board-certificate", json={**body, "device_id": "unit-9", "csr_pem": csr})
+    assert r.status_code == 200 and r.json()["fleet"] == "b" and r.json()["role"] == "rig", r.text
+    assert signer.check("b", r.json()["cert_pem"])["name"] == "unit-9"
+    assert "PRIVATE" not in r.text and store.unit("b", "unit-9")["run"]["station"] == "station-1"
 
 
 def test_public_reads_show_no_private_thing(http, vault):

@@ -12,9 +12,11 @@
 #     signer refuses it because the block names its own fleet when it asks;
 #   - a board's certificate (role rig) is of the fleet and is refused: a board is no person. The ground
 #     station's own services (role gs) do not come in by this door either;
+#   - a STATION's certificate (role station, made at the host by the fleet owner) opens one call: POST
+#     /api/rigs, which provisions a board with the station's signed run. Nothing else of the page;
 #   - the API key is added only here, after that answer, and REPLACES whatever X-GS-Key the caller sent;
-#   - gs-api is told that the call came by the page, and the fleet and the name that the signer answered
-#     (X-GS-Door, X-GS-Fleet, X-GS-Caller: all three set here, replacing whatever the caller sent).
+#   - gs-api is told that the call came by the page, and the fleet, the name and the role that the signer
+#     answered (X-GS-Door, X-GS-Fleet, X-GS-Caller, X-GS-Role: set here, replacing whatever the caller sent).
 #
 # ${GS_API_KEY} is substituted at container start; it stays inside the compose network.
 server {
@@ -67,6 +69,16 @@ server {
         proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
     }
 
+    # The same question for the station's one call: the roles operator and station.
+    location = /_who_station {
+        internal;
+        proxy_pass http://gs-vault:8080/v1/check?roles=operator,station;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+        proxy_set_header X-GS-Fleet "@FLEET@";
+        proxy_set_header X-Client-Cert $ssl_client_escaped_cert;
+    }
+
     # THE OPEN PLACE: a person's request for their own certificate, signed with their listed SSH key, goes to
     # the signer and nowhere else. Exactly this path (nginx compares it after decoding, with case), POST only,
     # a small body, so often from one address. No certificate is asked and none is passed on; whatever the
@@ -94,8 +106,26 @@ server {
         proxy_set_header X-GS-Door "page";
         proxy_set_header X-GS-Fleet $gs_fleet;
         proxy_set_header X-GS-Caller $gs_caller;
+        proxy_set_header X-GS-Role $gs_role;
         proxy_read_timeout 900s;   # /api/deployments/base waits for the play (a provision takes minutes; 60 s gave a 504)
         proxy_send_timeout 900s;
+    }
+
+    # THE STATION'S ONE CALL: a board is provisioned by a station, with the run it signed (tools/station.py).
+    # Exactly this path, POST only. The API decides again who may (a person is refused there) and asks the
+    # signer about the run itself; the door adds what it adds everywhere and nothing more.
+    location = /api/rigs {
+        if ($request_method != POST) { return 405; }
+        include /etc/nginx/gs-ask-the-signer-station.conf;
+        client_max_body_size 32k;
+        proxy_pass http://gs-api:8080/api/rigs;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-GS-Key "${GS_API_KEY}";
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Fleet $gs_fleet;
+        proxy_set_header X-GS-Caller $gs_caller;
+        proxy_set_header X-GS-Role $gs_role;
     }
 
     # SPA fallback: any non-file route serves index.html (client-side tabs).

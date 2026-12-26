@@ -12,6 +12,9 @@ host's address in the fleet zone (`GS_BIND=$TS_IP` in `.env`, then `docker compo
 are to reach the page from their own machines; `gs-web` refuses to start on `0.0.0.0`. The host's door (`gs-api`,
 `127.0.0.1:8090`) asks for the API key and is for what acts at this host: the host tools, a run driven from
 here. The key never leaves the host, and it buys no person's certificate: people are listed by the fleet owner.
+It buys no board's certificate either: a board's certificate is given for a run that a STATION of the fleet signed
+for that board (below, "STATIONS"). **Who holds the host's door acts for every fleet on that host, so fleets of
+different owners do not share a host.**
 
 ## What runs
 | project | services | ports |
@@ -130,14 +133,41 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    BOUND TO THE FLEET. A person works by the page of their fleet and changes that fleet's units only; they
 #    do not see another fleet's boards. What the station keeps once for all fleets (the catalog, an artifact's
 #    upload, distributions, rollout plans, pins) is changed by a person of the station's FIRST fleet or at this
-#    host; so is bringing a new board in, until that becomes a station's command. Reading the catalog and the
-#    update server's list of deployments is not bound to a fleet.
+#    host. Bringing a new board in is a station's deed (STATIONS, below): the station's run names its fleet.
+#    Reading the catalog and the update server's list of deployments is not bound to a fleet.
 #    When the signer does not answer, the API serves nothing and the page lets nobody in.
 #    The person then gets their certificate THEMSELVES, on their own machine, and every next one the same way
 #    (7 days; the key of the certificate is made there and stays there):
 #      THEIA_FLEET=main THEIA_GS_CA=<the ca.crt they were given> GS=https://<this host in the fleet zone>:8088 \
 #        tools/operator-cert.sh <name>
 #    The host's door gives no person's certificate, with the key or without.
+#    STATIONS. A board is provisioned by a station of the fleet: a machine (a bench PC, a laptop at the line)
+#    whose key was made on it and stays there, with a certificate of the role `station` that the fleet owner
+#    signs here. At the station:  tools/station.py request <station-name> > <station-name>.csr
+#    and here, with that request (a public file) brought over:
+#      dc exec -T gs-vault vaultctl cert main <station-name> --role station < <station-name>.csr > <station-name>.crt
+#    back at the station:  tools/station.py take-cert < <station-name>.crt   (it lasts 90 days; then the same again)
+#    A station's name is its own: not a unit's, not a listed person's. Struck (vaultctl strike), it provisions
+#    nothing from the next call on. For each board, at the station (the page's Add device shows the line):
+#      GS=https://<this host in the fleet zone>:8088 tools/station.py provision <unit> <address> --worker <who>
+#    The station signs a run for that unit (the unit, the worker's name, an hour). The page lets a station's
+#    certificate through at that one call only; the signer checks the run before anything is done, and colony's
+#    play shows it again with the board's own request: the board's certificate is given for the run, for that
+#    unit and that board's key, and for nothing else. The run is kept in the register with the unit, so it
+#    gives the unit one certificate for one key, also across a restart; a newer run of a station is needed for
+#    the next. A board's certificate lasts the board's life (no end date, no renewal at a deploy); a unit that
+#    is not to be served is revoked (unit-revoke) and its certificate struck. A run at a unit that is active
+#    gives it a new certificate (the key changed, the board was re-flashed) and strikes the former one. No key
+#    of this host, no person's certificate and no service of the ground station buys a board's certificate.
+#    While its hour lasts a run is a bearer's secret: whoever holds a copy and comes first with a key of their own
+#    gets the certificate of a unit it names, and the station's own play is then refused with "another key".
+#    colony keeps it as a secret of the run (a 0600 file, under no_log), and it never goes into a log, a play's
+#    output, a note or a command line. That refusal at a
+#    station is an ALARM: revoke the unit (unit-revoke), which strikes nothing by itself, so also strike the
+#    certificate it got (its serial is in `vaultctl log main`), then restore the unit and provision it with a
+#    new run (which gives the station's board its certificate and strikes the one it replaces as well).
+#    A station can re-key any active unit that it names in a run (a renewal at a station), so a station's
+#    certificate is a strong thing: when a station is lost, strike its certificate at once (vaultctl strike).
 
 # 4. the release key: its private half is in the vault since `fleet-new` (or the move) and stays there; its
 #    PUBLIC half goes into the provisioning plane, where every rig takes it to check an update with
@@ -244,10 +274,12 @@ date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no en
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):
   `MINIO_USER=theia-gs MINIO_PASSWORD=<s3 secret> theia release services --arch ai64 --version <v> --s3 http://127.0.0.1:9000`
   (on the host, or through `ssh -L`); it never uploads key material.
-- **Enroll a rig**: put the GS ssh key (`GET /api/devices/our-pubkey`) on the rig's provisioning user, then
-  `POST /api/deployments/base {"rig","kind":"provision","ip","user","role":"master","runtime_version"}`: VPN join
-  (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
-  Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
+- **Enroll a rig**: put the GS ssh key (`GET /api/devices/our-pubkey`) on the rig's provisioning user, then at a
+  station of the fleet (step 3, STATIONS): `GS=https://<host>:8088 tools/station.py provision <rig> <address>
+  --worker <who>`: Mender client + config, the board's certificate for the station's run, verify key; the
+  board is accepted by its key. Then a deploy (`kind: orchestrate`) installs the runtime; com serves mutual TLS
+  with the board's certificate. `POST /api/deployments/base` with `kind: provision` takes a station's run too
+  (`"run"`), also at the host's door; without one nothing is provisioned.
 - **A fleet CA made before the signer wrote the key identifier:** the signer and `gs-api` say so in their logs
   at every start, and `vaultctl fleets` shows it. A tool that checks certificates strictly (Python from 3.13 on)
   then refuses the page. The fleet owner, at the host: `docker compose exec gs-vault vaultctl ca-key-id <fleet>`
@@ -259,7 +291,7 @@ date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no en
   the fleet zone: `THEIA_FLEET=main GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`. It lasts 7 days. A
   person taken off the list (`vaultctl person-remove`) gets no new one, so they are out within 7 days. A person
   who held a certificate from before the vault keeps it until it ends, then needs a listed key.
-  A board's certificate is made by the provisioning, which asks the signer inside the host. For a
+  A board's certificate is made by the provisioning, for a station's run (step 3, STATIONS). For a
   browser, pack the three files: `openssl pkcs12 -export -inkey operator.key -in operator.crt -certfile ca.crt
   -out operator.p12`, and import `ca.crt` as an authority.
 - **OTA**: build a `theia-swp` artifact, have it signed with the fleet's release key for a person with the role

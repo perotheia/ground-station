@@ -151,18 +151,30 @@ def release_key(fleet: str = "") -> dict:
     return signer.release_public_key(_fleet(fleet))
 
 
-class RelaySign(BaseModel):
+class Run(BaseModel):
     model_config = {"extra": "forbid"}
-    fleet: str = ""
-    device_id: str
-    csr_pem: str
-    role: str = "rig"
-    door: str = ""
-    caller: str = ""
+    text: str = Field(max_length=signer.MAX_TEXT)            # the station's run, exactly as it was signed
+    signature: str = Field(max_length=1024)                  # base64, by the station's certificate's key
+    cert_pem: str = Field(max_length=8192)                   # the station's certificate
+    device_id: str = Field(default="", max_length=64)        # the unit
+    csr_pem: str = Field(default="", max_length=8192)        # the board's request, made on the board
 
 
-@app.post("/v1/relay-sign")
-def relay_sign(req: RelaySign, x_gs_key: str = Header(default="")) -> dict:
-    """Step 1's rule, until sec/G4 and sec/G4a take it away (signer.relay_sign): for who holds the API key."""
-    return signer.relay_sign(_fleet(req.fleet), req.device_id, req.role, req.csr_pem, req.door, req.caller,
-                             key=x_gs_key)
+def _run_fleet(req: Run, named: str) -> str:
+    """The fleet of a run is the one its text names. By the page the block names its own fleet as well, and
+    a run for another fleet is refused (signed_text compares)."""
+    return _fleet(named) if named else signer.run_fleet(req.text.encode())
+
+
+@app.post("/v1/provision-run")
+def provision_run(req: Run, x_gs_fleet: str = Header(default="")) -> dict:
+    """Is this a station's run, and would it give the named unit a certificate now? It gives nothing."""
+    return signer.run_check(_run_fleet(req, x_gs_fleet), req.text.encode(), req.signature, req.cert_pem, req.device_id)
+
+
+@app.post("/v1/board-certificate")
+def board_certificate(req: Run, x_gs_fleet: str = Header(default="")) -> dict:
+    """A board's certificate for a unit named in a station's run (signer.board_certificate). No key and no
+    door buys one: the run proves itself, whoever carries it here."""
+    return signer.board_certificate(_run_fleet(req, x_gs_fleet), req.text.encode(), req.signature, req.cert_pem,
+                                    req.device_id, req.csr_pem)

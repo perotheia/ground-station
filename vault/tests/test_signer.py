@@ -11,7 +11,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from conftest import RELAY_KEY, csr_for, new_key, signed
+from conftest import a_run, board, csr_for, new_key, signed
 from gs_vault import certs, signer, store
 from gs_vault.store import Refused
 
@@ -153,13 +153,13 @@ def test_a_renewal_is_for_the_same_name_and_role_only(station):
 
 def test_a_board_or_a_person_renews_nothing_and_the_pages_certificate_is_the_hosts(station, tmp_path):
     from conftest import person_request, ssh_key
-    key, csr = csr_for("rig-1")
-    board = signer.relay_sign("a", "rig-1", "rig", csr, key=RELAY_KEY)["cert_pem"]
+    key, made = board("a", "rig-1")
+    board_cert = made["cert_pem"]
     ssh, pub = ssh_key(tmp_path / "ssh")
     signer.person_add("a", "operator-1", ["operator"], pub)
     text, sig, pkey = person_request(ssh, "a", "operator-1")
     person = signer.person_certificate("a", text, sig)["cert_pem"]
-    for k, name, cert in ((key, "rig-1", board), (pkey, "operator-1", person)):
+    for k, name, cert in ((key, "rig-1", board_cert), (pkey, "operator-1", person)):
         text, sig = renewal(k, name=name)
         with pytest.raises(Refused, match="a service's or a station's"):
             signer.renew("a", text, sig, cert)
@@ -192,36 +192,6 @@ def test_the_memory_of_used_requests_forgets_what_is_too_old_to_pass_anyway(stat
         store.once("a", "m" * 20, keep_s=600)
 
 
-def test_the_relay_gives_a_boards_certificate_at_the_hosts_door_and_nothing_else(station):
-    """Until sec/G4a. A person's certificate is not given on the API's word any more: by no door, for no key,
-    for no role of a person (step 2, line 9, for people)."""
-    ok = signer.relay_sign("a", "unit-7", "rig", csr_for("unit-7")[1], key=RELAY_KEY)
-    assert ok["role"] == "rig" and store.log_lines("a")[-1]["for"] == "rig unit-7, at the host's door"
-    for name, role, door, caller in (("ada", "operator", "", ""), ("ada", "operator", "page", "ada"),
-                                     ("ada", "service", "", ""), ("ada", "release", "", ""),
-                                     ("bob", "operator", "page", "ada"), ("unit-8", "rig", "page", "ada"),
-                                     ("ada", "operator", "page", ""), ("fleet-gs", "gs", "", ""),
-                                     ("station-9", "station", "", ""), ("gs-web", "rig", "", ""),
-                                     ("localhost", "operator", "", ""), ("unit-8", "admin", "", "")):
-        with pytest.raises(Refused):
-            signer.relay_sign("a", name, role, csr_for(name)[1], door=door, caller=caller, key=RELAY_KEY)
-        assert store.log_lines("a")[-1]["result"] == "refused"
-
-
-def test_the_relay_signs_for_who_holds_the_api_key_and_for_nobody_else(station, monkeypatch):
-    """theia's review: without this, whatever stands on the signer's network had an operator's certificate
-    for the asking. As in step 1, the key is asked for; with no key in the signer's hands the relay is shut."""
-    for key in ("", "another-key", RELAY_KEY + "x", RELAY_KEY[:-1]):
-        with pytest.raises(Refused) as e:
-            signer.relay_sign("a", "unit-6", "rig", csr_for("unit-6")[1], key=key)
-        assert e.value.status == 401 and store.log_lines("a")[-1]["result"] == "refused"
-    monkeypatch.delenv("GS_API_KEY")
-    with pytest.raises(Refused) as e:
-        signer.relay_sign("a", "unit-1", "rig", csr_for("unit-1")[1], key="")
-    assert e.value.status == 503
-    assert not [r for r in signer.issued("a") if r.get("device_id") in ("unit-6", "unit-1")]
-
-
 @pytest.mark.parametrize("name", ["fleet-gs\n", "gs-web\n", "docker.mender.io\n", "unit-1\n", "\nunit-1", "unit\n-1"])
 @pytest.mark.parametrize("role", ["rig"])
 def test_a_name_with_a_line_break_is_not_a_name(station, name, role):
@@ -236,7 +206,7 @@ def test_a_name_with_a_line_break_is_not_a_name(station, name, role):
            .sign(key, hashes.SHA256()).public_bytes(certs.PEM).decode())
     before = len(signer.issued("a"))
     with pytest.raises(Refused):
-        signer.relay_sign("a", name, role, csr, key=RELAY_KEY)
+        signer.board_certificate("a", unit=name, csr_pem=csr, **a_run("a", station, ["unit-1"]))
     with pytest.raises(Refused):
         signer.host_cert("a", name, "station", csr)
     assert len(signer.issued("a")) == before

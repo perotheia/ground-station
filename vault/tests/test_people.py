@@ -14,7 +14,7 @@ import pytest
 from cryptography import x509
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from conftest import RELAY_KEY, csr_for, person_request, ssh_key, ssh_sign
+from conftest import a_run, a_station, board, csr_for, person_request, ssh_key, ssh_sign
 from gs_vault import certs, people, signer, store, vaultctl
 from gs_vault.store import Refused
 
@@ -98,8 +98,12 @@ def test_a_unit_and_a_person_never_share_a_name_either_way(fleet, tmp_path):
         signer.person_add("a", "Car7", ["operator"], pub)                # capitals make no other name
     signer.person_add("a", "ada", ["operator"], pub)
     for name in ("ada", "Ada", "ADA"):
-        with pytest.raises(Refused, match="a listed person's name"):   # the other way round, at the relay
-            signer.relay_sign("a", name, "rig", csr_for(name)[1], key=RELAY_KEY)
+        with pytest.raises(Refused, match="a listed person's name"):   # the other way round, by a station's run
+            board("a", name)
+        with pytest.raises(Refused, match="a listed person's name"):   # and a station is not named like one
+            signer.host_cert("a", name, "station", csr_for(name)[1])
+    with pytest.raises(Refused, match="a unit's or a listed person's name"):
+        signer.host_cert("a", "car7", "station", csr_for("car7")[1])
     with pytest.raises(Refused, match="only by capitals"):
         signer.person_add("a", "Ada", ["operator"], ssh_key(tmp_path / "k2")[1])
 
@@ -379,13 +383,13 @@ def test_a_request_whose_key_writes_its_curve_in_numbers_is_refused_everywhere(f
     assert loaded.is_signature_valid and certs._key_parameters_tag(loaded.tbs_certrequest_bytes) == 0x30
     assert certs._key_parameters_tag(x509.load_pem_x509_csr(csr_for("unit-3")[1].encode()).tbs_certrequest_bytes) == 0x06
     with pytest.raises(Refused, match="curve by its name"):
-        signer.relay_sign("a", "unit-3", "rig", csr, key=RELAY_KEY)
+        signer.board_certificate("a", unit="unit-3", csr_pem=csr, **a_run("a", a_station("a"), ["unit-3"]))
     with pytest.raises(Refused, match="curve by its name"):
         signer.host_cert("a", "unit-3", "station", csr)
     text, sig, _ = person_request(ada, "a", "ada", csr_pem=_explicit_curve_request(tmp_path / "..", "ada"))
     with pytest.raises(Refused, match="curve by its name"):
         signer.person_certificate("a", text, sig)
-    assert signer.issued("a") == []
+    assert [r["role"] for r in signer.issued("a")] == ["station"]     # (the station of this test, and nothing more)
 
 
 @pytest.mark.parametrize("junk", [b"", b"\x30", b"\x30\x82\xff\xff", b"\x30\x03\x02\x01\x00", bytes(range(40))])
