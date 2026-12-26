@@ -182,3 +182,46 @@ def test_no_update_is_signed_by_code_of_ours():
     assert "manifest_signature" not in (HERE / "certs.py").read_text()
     # control: the check sees such a call
     assert _signs_in_our_own_code("    raw = rel.sign(manifest, padding.PKCS1v15(), hashes.SHA256())\n")
+
+
+def _a_tool_that(tmp_path, change: str, real: str) -> Path:
+    """A stand-in for the update tool: the real one signs, then `change` alters what it wrote (-o FILE)."""
+    script = tmp_path / "fake-mender-artifact"
+    script.write_text(f"""#!/bin/sh
+{real} "$@" || exit $?
+out=""; prev=""
+for a in "$@"; do [ "$prev" = "-o" ] && out="$a"; prev="$a"; done
+[ -n "$out" ] || exit 0
+python3 - "$out" <<'PY'
+import io, sys, tarfile
+p = sys.argv[1]
+with tarfile.open(p) as t:
+    parts = [(m.name, t.extractfile(m).read()) for m in t.getmembers()]
+{change}
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
+    for n, d in parts:
+        i = tarfile.TarInfo(n); i.size = len(d); t.addfile(i, io.BytesIO(d))
+open(p, "wb").write(buf.getvalue())
+PY
+""")
+    script.chmod(0o755)
+    return script
+
+
+@pytest.mark.parametrize("what, change", [
+    ("an extra member", 'parts.append(("data/0000.tar.gz", b"what the signer never saw"))'),
+    ("a changed manifest", 'parts = [(n, d + b"0" * 64 + b"  data/0001.tar.gz\\n" if n == "manifest" else d) for n, d in parts]'),
+])
+def test_what_the_update_tool_writes_beyond_manifest_sig_is_refused_and_nothing_is_given(what, change, tmp_path,
+                                                                                       monkeypatch, update_tool):
+    """theia's review: the signer takes from the update tool's output exactly version, manifest, manifest.sig and
+    header.tar.gz, with the manifest it gave. A tool that adds a part or changes the manifest gives nothing."""
+    fleet, ssh = fleet_of("ec", tmp_path)
+    u = whole_update(tmp_path / "u", "app-1.0")
+    monkeypatch.setenv("GS_MENDER_ARTIFACT", str(_a_tool_that(tmp_path, change, update_tool)))
+    with pytest.raises(Refused, match="not the skeleton with manifest.sig|changed the manifest"):
+        ask(fleet, ssh, u, "app-1.0")
+    assert not any(r["result"] == "given" for r in store.log_lines(fleet) if r["what"] == "a release signature"), what
+    monkeypatch.setenv("GS_MENDER_ARTIFACT", str(_a_tool_that(tmp_path, "pass", update_tool)))      # control
+    assert ask(fleet, ssh, u, "app-1.0")["signature"]
