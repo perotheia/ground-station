@@ -88,10 +88,33 @@ def _dir() -> Path:
     return p
 
 
-def _load_ca():
-    """Load the fleet CA; create it on first use (ECDSA P-256, 10 years)."""
+def _ca_certificate(key, name, not_before, not_after):
+    """The fleet CA's own certificate for `key`. It names its key (subject and authority key identifier):
+    a client that checks certificates strictly, as Python does from 3.13 on, refuses a CA without it."""
     from cryptography import x509
-    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives import hashes
+    pub = key.public_key()
+    return (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(pub)
+            .serial_number(x509.random_serial_number()).not_valid_before(not_before).not_valid_after(not_after)
+            .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.KeyUsage(digital_signature=True, key_cert_sign=True, crl_sign=True,
+                                         content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False,
+                                         encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(pub), critical=False)
+            .sign(key, hashes.SHA256()))
+
+
+def _load_ca():
+    """Load the fleet CA; create it on first use (ECDSA P-256, 10 years).
+
+    A CA certificate from before the key identifiers is written anew once, for the SAME key, name and dates
+    (the former file is kept beside it as ca.crt.before-key-id). Nothing that was signed changes: every
+    certificate of the fleet verifies with either file, and a copy of the former file on a board or with a
+    person keeps working where it works today. A strict client needs the new file."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
     d = _dir()
@@ -101,15 +124,7 @@ def _load_ca():
         name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "perotheia fleet CA"),
                           x509.NameAttribute(NameOID.ORGANIZATION_NAME, "perotheia fleet")])
         now = dt.datetime.now(dt.timezone.utc)
-        cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-                .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))
-                .not_valid_after(now + dt.timedelta(days=3650))
-                .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-                .add_extension(x509.KeyUsage(digital_signature=True, key_cert_sign=True, crl_sign=True,
-                                             content_commitment=False, key_encipherment=False,
-                                             data_encipherment=False, key_agreement=False,
-                                             encipher_only=False, decipher_only=False), critical=True)
-                .sign(key, hashes.SHA256()))
+        cert = _ca_certificate(key, name, now - dt.timedelta(minutes=5), now + dt.timedelta(days=3650))
         fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as f:
             f.write(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
@@ -117,6 +132,16 @@ def _load_ca():
         cf.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key = serialization.load_pem_private_key(kf.read_bytes(), password=None)
     cert = x509.load_pem_x509_certificate(cf.read_bytes())
+    try:
+        cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    except x509.ExtensionNotFound:
+        former = d / "ca.crt.before-key-id"
+        if not former.exists():
+            former.write_bytes(cf.read_bytes())
+        cert = _ca_certificate(key, cert.subject, cert.not_valid_before_utc, cert.not_valid_after_utc)
+        tmp = d / "ca.crt.new"
+        tmp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+        os.replace(tmp, cf)
     return key, cert
 
 
@@ -214,6 +239,7 @@ def issue(req: SignRequest, *, extra_dns: tuple[str, ...] = (), extra_ips: tuple
             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))
             .not_valid_after(now + dt.timedelta(days=days))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)   # which key this is
             .add_extension(x509.KeyUsage(digital_signature=True, key_encipherment=False, key_cert_sign=False,
                                          crl_sign=False, content_commitment=False, data_encipherment=False,
                                          key_agreement=True, encipher_only=False, decipher_only=False),

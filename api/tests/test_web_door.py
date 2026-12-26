@@ -146,6 +146,7 @@ def _call(door, who: Path | None, path: str = "/api/fleet", headers: dict | None
     """One GET through the door as `who` (a directory with key.pem and crt.pem, or None for no certificate).
     Returns (status, body)."""
     ctx = ssl.create_default_context(cafile=str((ca or door["ours"]["web"]) / "ca.crt"))
+    ctx.verify_flags |= ssl.VERIFY_X509_STRICT              # as Python checks by itself from 3.13 on
     if who is not None:
         ctx.load_cert_chain(str(who / "crt.pem"), str(who / "key.pem"))
     c = http.client.HTTPSConnection("127.0.0.1", door["port"], context=ctx, timeout=20)

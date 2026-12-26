@@ -281,6 +281,7 @@ def _handshake(tmp_path, signer, name: str, role: str) -> None:
     t.start()
     try:
         client = ssl.create_default_context(cafile=str(d / "ca"))
+        client.verify_flags |= ssl.VERIFY_X509_STRICT       # as Python checks by itself from 3.13 on
         with socket.create_connection(lsock.getsockname(), timeout=10) as raw:
             with client.wrap_socket(raw, server_hostname=name) as s:
                 s.sendall(b"x")
@@ -296,3 +297,89 @@ def test_a_persons_certificate_cannot_serve(signer, tmp_path):
     with pytest.raises(ssl.SSLCertVerificationError):
         _handshake(tmp_path, signer, "alice", "operator")
     _handshake(tmp_path, signer, "unit-0001", "rig")
+
+
+# ── a client that checks strictly (Python from 3.13 on) accepts the fleet's certificates ──────────────────
+
+def _key_ids(pem: str):
+    from cryptography import x509
+    crt = x509.load_pem_x509_certificate(pem.encode())
+    ski = crt.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest
+    aki = crt.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value.key_identifier
+    return ski, aki
+
+
+def test_every_certificate_names_its_key_and_the_key_that_signed_it(signer):
+    from gs_api import hostpki
+    ca_ski, ca_aki = _key_ids(signer.get("/api/pki/ca", headers=KEY).json()["ca_pem"])
+    assert ca_ski == ca_aki
+    pems = [_sign(signer, "unit-0001", "rig").json()["cert_pem"], _sign(signer, "alice", "operator").json()["cert_pem"],
+            (hostpki.make_web_cert([], ["127.0.0.1"]) / "web.crt").read_text(),
+            hostpki.sign_host_role("station", "station-01", _csr("station-01"))]
+    for pem in pems:
+        ski, aki = _key_ids(pem)
+        assert aki == ca_ski and ski != ca_ski
+
+
+def test_a_ca_from_before_is_written_anew_once_for_the_same_key(tmp_path, monkeypatch):
+    """A fleet whose CA certificate has no key identifier (made before this): the certificate is replaced by
+    one for the same key, name and dates; the former file is kept; what was signed before still verifies, and
+    what is signed after verifies with the former file too."""
+    import datetime as dt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from gs_api.routers import pki
+    d = tmp_path / "fleet-ca"
+    d.mkdir()
+    monkeypatch.setenv("GS_PKI_DIR", str(d))
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "perotheia fleet CA"),
+                      x509.NameAttribute(NameOID.ORGANIZATION_NAME, "perotheia fleet")])
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    former = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+              .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=30))
+              .not_valid_after(now + dt.timedelta(days=3000))
+              .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+              .sign(key, hashes.SHA256()))
+    (d / "ca.key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                 serialization.NoEncryption()))
+    (d / "ca.crt").write_bytes(former.public_bytes(serialization.Encoding.PEM))
+    key_file_before = (d / "ca.key").read_bytes()
+    old_leaf_key = ec.generate_private_key(ec.SECP256R1())
+    old_leaf = (x509.CertificateBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "unit-old")]))
+                .issuer_name(name).public_key(old_leaf_key.public_key()).serial_number(x509.random_serial_number())
+                .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=30))
+                .sign(key, hashes.SHA256()))
+
+    new_leaf = x509.load_pem_x509_certificate(
+        pki.issue(pki.SignRequest(device_id="unit-0001", role="rig", csr_pem=_csr("unit-0001")))["cert_pem"].encode())
+    now_ca = x509.load_pem_x509_certificate((d / "ca.crt").read_bytes())
+    assert now_ca.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    assert now_ca.public_key().public_numbers() == former.public_key().public_numbers()      # the same key
+    assert (now_ca.subject, now_ca.not_valid_before_utc, now_ca.not_valid_after_utc) == (
+        former.subject, former.not_valid_before_utc, former.not_valid_after_utc)
+    assert (d / "ca.crt.before-key-id").read_bytes() == former.public_bytes(serialization.Encoding.PEM)
+    for ca in (former, now_ca):                      # both files verify what was signed before and after
+        old_leaf.verify_directly_issued_by(ca)
+        new_leaf.verify_directly_issued_by(ca)
+    # the same, as a TLS library sees it (openssl's chain check), where openssl is there
+    import shutil
+    import subprocess
+    if shutil.which("openssl"):
+        (tmp_path / "former.crt").write_bytes(former.public_bytes(serialization.Encoding.PEM))
+        (tmp_path / "new-leaf.crt").write_bytes(new_leaf.public_bytes(serialization.Encoding.PEM))
+        (tmp_path / "old-leaf.crt").write_bytes(old_leaf.public_bytes(serialization.Encoding.PEM))
+
+        def verify(ca: str, leaf: str, *flags: str) -> int:
+            return subprocess.run(["openssl", "verify", *flags, "-CAfile", str(ca), str(tmp_path / leaf)],
+                                  capture_output=True).returncode
+        assert verify(tmp_path / "former.crt", "new-leaf.crt") == 0          # a board's old copy, a new certificate
+        assert verify(d / "ca.crt", "old-leaf.crt") == 0                     # the new file, an old certificate
+        assert verify(d / "ca.crt", "new-leaf.crt", "-x509_strict") == 0     # a strict client with the new file
+        assert verify(tmp_path / "former.crt", "new-leaf.crt", "-x509_strict") != 0   # ...and why it needs the new file
+    again = (d / "ca.crt").read_bytes()
+    pki.issue(pki.SignRequest(device_id="unit-0002", role="rig", csr_pem=_csr("unit-0002")))
+    assert (d / "ca.crt").read_bytes() == again       # once, not at every load
+    assert (d / "ca.key").read_bytes() == key_file_before      # the CA's key is not touched

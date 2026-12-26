@@ -62,6 +62,7 @@ def door_tls(base: str):
                          + ", ".join(missing) + " (tools/operator-cert.sh makes them; or set THEIA_GS_CA, "
                          "THEIA_GS_CERT, THEIA_GS_CERT_KEY)")
     ctx = ssl.create_default_context(cafile=ca)
+    ctx.verify_flags |= ssl.VERIFY_X509_STRICT      # as Python does by itself from 3.13 on: the same check everywhere
     ctx.load_cert_chain(crt, key)
     return ctx
 
