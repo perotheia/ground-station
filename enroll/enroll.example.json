@@ -9,7 +9,6 @@
   "serverCaTrustChain": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n",
   "vpn": {
     "enroll": true,
-    "reusable": true,
     "ephemeral": false,
     "tags": [],
     "description": "theia-rig-enroll"

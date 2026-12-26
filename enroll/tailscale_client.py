@@ -47,24 +47,29 @@ class TailscaleClient:
         return r.json() if r.content else {}
 
     # ── auth keys ──────────────────────────────────────────────────────────
+    MAX_KEY_TTL = 86400   # one day
+
     def create_authkey(
         self,
-        reusable: bool = True,
         ephemeral: bool = False,
         preauthorized: bool = True,
         tags: Optional[list[str]] = None,
-        expiry_seconds: int = 7776000,   # 90d (Tailscale max for a key)
+        expiry_seconds: int = 3600,
         description: str = "theia-rig-enroll",
     ) -> str:
-        """Mint a device auth key. Returns the tskey-auth-... string (shown once)."""
+        """Mint a device auth key for ONE board: single-use always, and never longer than one day:
+        a longer lifetime is refused with ValueError and no key is made (security model, rule P4). Returns the tskey-auth-... string (shown once)."""
+        if int(expiry_seconds) > self.MAX_KEY_TTL:
+            raise ValueError(f"expiry_seconds={expiry_seconds}: a joining key lives one day "
+                             f"({self.MAX_KEY_TTL} s) at most")
         body = {
             "capabilities": {"devices": {"create": {
-                "reusable": reusable,
+                "reusable": False,
                 "ephemeral": ephemeral,
                 "preauthorized": preauthorized,
                 "tags": tags or [],
             }}},
-            "expirySeconds": expiry_seconds,
+            "expirySeconds": max(60, int(expiry_seconds)),
             "description": description,
         }
         resp = self._req("POST", f"/tailnet/{self.tailnet}/keys", json=body)

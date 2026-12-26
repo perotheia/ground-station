@@ -5,7 +5,8 @@ single-use, pre-authorised, tagged and short-lived. The key goes to colony-api a
 file on the controller, 0600 file on the rig, removed after the join): never a tag, a log or a command line.
 
 Config (environment): TS_API_TOKEN_FILE (preferred: a 0600 file) or TS_API_TOKEN; TS_TAILNET (default '-': the
-token's own tailnet); GS_VPN_RIG_TAG (default tag:fleet-rig); GS_VPN_KEY_TTL seconds (default 3600).
+token's own tailnet); GS_VPN_RIG_TAG (default tag:fleet-rig); GS_VPN_KEY_TTL seconds (default 3600, never more
+than one day: security model, rule P4: a secret that travels to a board is for one board, one use, and short-lived).
 Not configured -> enabled() is False and provisioning proceeds without the VPN join (stated in the response).
 """
 from __future__ import annotations
@@ -17,6 +18,21 @@ import re
 import urllib.request
 
 _API = "https://api.tailscale.com/api/v2"
+DEFAULT_KEY_TTL = 3600
+MAX_KEY_TTL = 86400          # one day: the longest a joining key may live, whatever the environment says
+
+
+def key_ttl() -> int:
+    """GS_VPN_KEY_TTL in seconds: a minute at least, and REFUSED above one day (no key is made; the setting
+    is wrong and is said, not quietly cut). A value that is no number means the default."""
+    try:
+        want = int(os.environ.get("GS_VPN_KEY_TTL", "") or DEFAULT_KEY_TTL)
+    except ValueError:
+        want = DEFAULT_KEY_TTL
+    if want > MAX_KEY_TTL:
+        raise RuntimeError(f"GS_VPN_KEY_TTL={want}: a joining key lives one day ({MAX_KEY_TTL} s) at most; "
+                           "no key was made")
+    return max(60, want)
 
 
 def _token() -> str:
@@ -59,11 +75,12 @@ def mint_rig_key_with_id(machine: str) -> tuple[str, str]:
     if not tok:
         raise RuntimeError("fleet VPN not configured (TS_API_TOKEN_FILE / TS_API_TOKEN)")
     tailnet = os.environ.get("TS_TAILNET", "-")
+    ttl = key_ttl()              # refuses a lifetime above a day before anything is asked of the VPN's service
     body = {
         "capabilities": {"devices": {"create": {
             "reusable": False, "ephemeral": False, "preauthorized": True,
             "tags": [os.environ.get("GS_VPN_RIG_TAG", "tag:fleet-rig")]}}},
-        "expirySeconds": int(os.environ.get("GS_VPN_KEY_TTL", "3600")),
+        "expirySeconds": ttl,
         "description": re.sub(r"[^A-Za-z0-9 -]", "-", "rig-enroll " + machine)[:50],
     }
     req = urllib.request.Request(f"{_API}/tailnet/{tailnet}/keys", data=json.dumps(body).encode(), method="POST")

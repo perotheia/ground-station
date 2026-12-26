@@ -24,7 +24,7 @@ Config (enroll.json), mirroring mosaic's cloud_provision config:
     "clientKey":   "-----BEGIN PRIVATE KEY-----\n...",   # optional → omit to skip
     "clientCert":  "-----BEGIN CERTIFICATE-----\n...",
     "serverCaTrustChain": "-----BEGIN CERTIFICATE-----\n...",
-    "vpn": { "enroll": true, "reusable": true }   # optional; mint via TS_API_TOKEN
+    "vpn": { "enroll": true }                     # optional; mint via TS_API_TOKEN (one use, one hour)
   }
 
 Env: TS_API_TOKEN (Tailscale API access token) for VPN key minting.
@@ -88,7 +88,6 @@ def _maybe_mint_vpn_key(cfg: dict, do_vpn: bool) -> str:
     try:
         ts = TailscaleClient()
         key = ts.create_authkey(
-            reusable=vpn.get("reusable", True),
             ephemeral=vpn.get("ephemeral", False),
             tags=vpn.get("tags") or [],
             description=vpn.get("description", "theia-rig-enroll"),
