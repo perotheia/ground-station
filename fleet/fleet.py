@@ -12,7 +12,7 @@ spine: a thin, dependency-light client (urllib only) over the endpoints the real
 server will reuse, plus a CLI to drive the loop by hand today.
 
 Concept map (where this sits):
-    rig-enroll  (tools/rig-enroll)  → identity/PKI/VPN over com gRPC   [day-0]
+    colony provision                → identity/PKI/VPN, the key made on the rig [day-0]
     fleet.py    (this)              → OTA: upload+deploy via Mender API [day-2, field]
     api/gs_api/routers/vehicles.py  → an update of several boards       [UCM + one deployment per board]
 

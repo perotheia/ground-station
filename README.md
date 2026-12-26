@@ -42,7 +42,7 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 | `mender/server/` | Mender OSS server bring-up (`up.sh` clones + composes Mender at a pinned tag, with its own secrets and gateway certificate) | theia `deploy/mender/server/` |
 | `mender/artifact/` | `build-artifact.sh` — pack a Theia release-dir into a `.mender` artifact | theia `deploy/mender/build-artifact.sh` |
 | `fleet/` | `fleet.py` — Mender Management API client (upload / deploy / status / devices / release) | NEW |
-| `enroll/` | `rig_enroll.py` + `tailscale_client.py` — day-0 device enrollment over com gRPC (identity + PKI + VPN auth-key) | theia `tools/rig-enroll/` |
+| `enroll/` | `rig_enroll.py status`: what a rig holds of its enrolment, read over com gRPC; `tailscale_client.py`. A rig is enrolled by colony's provisioning, not from here | theia `tools/rig-enroll/` |
 | `docs/` | [INSTALL-FLEET-HOST.md](docs/INSTALL-FLEET-HOST.md) (the setup), [two-plane-ota-ops.md](docs/two-plane-ota-ops.md) (the operator's command reference), design notes and dated records | NEW |
 
 ## Bring-up
