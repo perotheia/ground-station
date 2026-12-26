@@ -27,6 +27,7 @@ services:
   gs-s3:
     image: chrislusf/seaweedfs:4.48@sha256:4e61d15fd35994cb1e43e1e553dff106794841fd9a99ade2fc8c8bfce4d7872d
     container_name: gs-s3
+    restart: unless-stopped   # the station comes back after a reboot of its host
     command: ["server", "-dir=/data", "-ip.bind=0.0.0.0", "-volume.max=64", "-s3", "-s3.port=9000", "-s3.config=/etc/seaweedfs/s3.json"]
     # Reached over TLS only: the Mender project's gateway (traefik, :443) routes /theia-* here (labels below), so
     # rigs and `theia release --s3` use https://<gateway name>/theia-runtime/... with the pinned gateway
@@ -51,6 +52,15 @@ services:
   gs-api:
     build: ./api
     container_name: gs-api
+    restart: unless-stopped   # the station comes back after a reboot of its host
+    # THE HOST'S DOOR (security model, rules N7 "its own host" and A9): gs-api on the host's loopback, with the
+    # API key (X-GS-Key), which is a secret of this host and of nobody on a network. It is for what acts at
+    # the host itself: colony-api's peers, the host tools, the first operator certificate, a run driven from
+    # the host. The address is written out, not a variable: this door is never on another interface.
+    # From the people's list on (work item G4) it becomes the fleet owner's door, and stations move to their
+    # own certificate. Everybody else comes by the people's door, gs-web below.
+    ports:
+      - "127.0.0.1:${GS_HOST_PORT:-8090}:8080"
     volumes:
       - ./fleet:/gs/fleet:ro      # clients.py loads fleet.py (the Mender client)
       - "${MENDER_CA_PATH:?}:/run/mender-server-ca.crt:ro"                # pins the Mender gateway certificate
@@ -69,8 +79,8 @@ services:
       S3_ENDPOINT: "${S3_ENDPOINT:-http://gs-s3:9000}"
       MINIO_USER: "${S3_ACCESS_KEY:?set S3_ACCESS_KEY in .env}"      # gs-api reads the S3 key under its old names
       MINIO_PASSWORD: "${S3_SECRET_KEY:?set S3_SECRET_KEY in .env (no default)}"
-      # API key gating the mutating routes (deploy/publish). Unset → open (the
-      # browser-only path); set it the moment a remote caller (CI, MCP) reaches in.
+      # The API key on every /api route but health. It never leaves this host: the host's door asks for it,
+      # and the people's door (gs-web) adds it itself after it verified an operator's certificate.
       GS_API_KEY: "${GS_API_KEY:?set GS_API_KEY in .env (openssl rand -hex 24)}"
       # colony-api (the BASE deployment authority) — gs-api fans /api/deployments
       # out to BOTH Mender (app) and this; the base-state mirror writes Mender tags.
@@ -98,6 +108,7 @@ services:
   colony-api:
     build: "${COLONY_DIR:-../colony}/api"
     container_name: colony-api
+    restart: unless-stopped   # the station comes back after a reboot of its host
     volumes:
       - "${COLONY_DIR:-../colony}:/colony:ro"          # playbooks + bin/colony
       - "${THEIA_WS_DIR:-../theia}:/workspace:ro"        # registry + dist/manifest
@@ -125,15 +136,24 @@ services:
 
   # The operator web UI — the Mender-like fleet view + vendoring + monitoring.
   # Static SPA served by nginx, which proxies /api → gs-api.
+  # THE PEOPLE'S DOOR (security model, rules N7 and H1): TLS, and nothing passes, page or call, without a
+  # verified certificate of the fleet with the role operator (web/nginx.conf.template). Its own certificate
+  # is made at the host:  docker compose exec gs-api python -m gs_api.hostpki web-cert --ip <GS_BIND>
   gs-web:
     build: ./web
     container_name: gs-web
+    restart: unless-stopped   # the station comes back after a reboot of its host
     ports:
-      - "${GS_BIND:-127.0.0.1}:${GS_WEB_PORT:-8088}:80"   # GS_BIND: the fleet-tailnet address of the GS, never 0.0.0.0
+      # GS_BIND: the ground station's address in the fleet zone, or the default, this host. Never every
+      # interface: gs-web reads GS_BIND and refuses to start on 0.0.0.0 (web/10-door-guard.sh).
+      - "${GS_BIND:-127.0.0.1}:${GS_WEB_PORT:-8088}:8443"
+    volumes:
+      - "${GS_PKI_PATH:?}/web:/run/gs-web-tls:ro"      # web.crt, web.key, ca.crt: written by hostpki web-cert
     environment:
-      # injected into the /api proxy as X-GS-Key so the trusted operator browser
-      # can call the mutating routes without ever carrying the key client-side.
+      # added to a proxied /api call AFTER the caller's operator certificate is verified; a key that a caller
+      # sends is dropped. The browser never carries it.
       GS_API_KEY: "${GS_API_KEY:?set GS_API_KEY in .env (openssl rand -hex 24)}"
+      GS_BIND: "${GS_BIND:-127.0.0.1}"
     depends_on:
       - gs-api
     networks:

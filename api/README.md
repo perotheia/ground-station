@@ -34,13 +34,24 @@ stack joins. `docker compose` refuses to start until `.env` sets `MENDER_TOKEN`
 
 ```sh
 docker compose up -d --build  # gs-s3 + gs-api + colony-api + gs-web
-# UI on http://<GS_BIND>:8088  (GS_BIND defaults to 127.0.0.1)
+docker compose exec gs-api python -m gs_api.hostpki web-cert --ip <GS_BIND>   # once: the page's own certificate
+docker compose restart gs-web
+# UI on https://<GS_BIND>:8088  (GS_BIND defaults to 127.0.0.1), with an operator's certificate in the browser
 ```
 
-`gs-api` holds the Mender token + the S3 credentials; the browser never sees them
-(it talks to `gs-web`, which proxies `/api` to `gs-api` and adds the API key).
-`gs-api` publishes no port on the host, and every route except `GET /api/health`
-answers `401` without the `X-GS-Key` header.
+`gs-api` holds the Mender token + the S3 credentials; the browser never sees them.
+The ground station has two doors:
+
+- **the people's door**, `gs-web` on `GS_BIND:8088`: TLS with a certificate of the fleet, and nothing passes,
+  page or call, without a verified certificate of the fleet with the role `operator`
+  (`web/nginx.conf.template`). After that proof it adds the API key itself; a key that a caller sends is
+  dropped. It refuses to start on every interface.
+- **the host's door**, `gs-api` on `127.0.0.1:8090` of the ground station's host: every route except
+  `GET /api/health` answers `401` without the `X-GS-Key` header. The key is a secret of that host; it is for
+  what acts at the host itself (the host tools, the first operator certificate, a run driven from the host).
+
+The roles that are the ground station's own (`gs`, `station`) and the page's certificate are made at the host
+only, by `python -m gs_api.hostpki` inside the container; `/api/pki/sign` gives a board's and a person's.
 
 ## Extending (monitoring + goodies)
 

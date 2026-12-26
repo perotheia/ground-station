@@ -3,28 +3,42 @@
 
 So an agent can drive fleet ops directly: see what's enrolled, what's published,
 roll an app version out to a fleet, and watch the deployment — all through the GS
-WEB API (never Mender/MinIO directly; the backend holds the credentials). The
-mutating tools present X-GS-Key.
+WEB API (never Mender/MinIO directly; the backend holds the credentials).
+
+It takes one of the ground station's two doors, by the address (tools/gs.py, door_tls):
+https:// is the page's port, where the agent shows an operator's certificate of the fleet
+(THEIA_GS_CA / THEIA_GS_CERT / THEIA_GS_CERT_KEY, or what tools/operator-cert.sh wrote) and no
+key is sent; http://127.0.0.1 is the host's door, on the ground station's own host, with the key from
+the file GS_API_KEY_FILE names.
 
 This is the agent face of the same surface the web UI and tools/gs.py use. Keep it
 thin — it's a 1:1 mapping to /api endpoints, so it never drifts from the backend.
 
 Run (stdio transport, for an agent/MCP client):
-  GS_API=http://10.0.0.99:8090 GS_API_KEY=... python contrib/mcp_gs.py
+  GS_API=https://<ground station>:8088 python contrib/mcp_gs.py            # an operator, anywhere in the fleet zone
+  GS_API=http://127.0.0.1:8090 GS_API_KEY_FILE=<file> python contrib/mcp_gs.py   # at the ground station's host
 
 Deps: fastmcp (pip install fastmcp). The HTTP client is urllib (no requests dep).
 """
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 from fastmcp import FastMCP
 
-GS_API = os.environ.get("GS_API", "http://localhost:8088").rstrip("/")
-GS_API_KEY = os.environ.get("GS_API_KEY", "")
+# one copy of the rule "which door, and what the caller shows there": tools/gs.py
+_spec = importlib.util.spec_from_file_location("gs_tool", Path(__file__).resolve().parents[1] / "tools" / "gs.py")
+_gs_tool = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_gs_tool)
+
+GS_API = os.environ.get("GS_API", "https://localhost:8088").rstrip("/")
+GS_TLS = _gs_tool.door_tls(GS_API)
+GS_API_KEY = "" if GS_TLS else _gs_tool.host_key()   # the key is the host's: never through the page's door
 
 mcp = FastMCP("theia-ground-station")
 
@@ -37,7 +51,7 @@ def _req(method: str, path: str, body: dict | None = None) -> dict:
     if GS_API_KEY:
         req.add_header("X-GS-Key", GS_API_KEY)
     try:
-        with urllib.request.urlopen(req) as r:
+        with urllib.request.urlopen(req, context=GS_TLS) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         detail = e.read().decode(errors="replace")
@@ -87,7 +101,7 @@ def deployment_status(deployment_id: str) -> dict:
 def deploy_app(fleet: str, app: str, version: str, deploy: bool = True) -> dict:
     """Publish an app version to the Mender GW and (if deploy) roll it out to the
     fleet (= device_type). Returns the artifact + deployment id. Mutating — needs
-    GS_API_KEY. Set deploy=false to upload to the GW without rolling out."""
+    an operator's certificate (or GS_API_KEY at the host's door). Set deploy=false to upload to the GW without rolling out."""
     return _req("POST", "/planes/apps/publish",
                 {"fleet": fleet, "app": app, "version": version, "deploy": deploy})
 

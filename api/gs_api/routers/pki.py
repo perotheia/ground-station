@@ -118,9 +118,14 @@ def sign(req: SignRequest) -> dict:
     return issue(req)
 
 
-def issue(req: SignRequest) -> dict:
+def issue(req: SignRequest, *, extra_dns: tuple[str, ...] = (), extra_ips: tuple[str, ...] = (),
+          server_only: bool = False) -> dict:
     """Sign one request. Called by the route for the network's roles, and from inside this process for the
-    host's (gs_client_identity). It checks the request itself; who may ask for which role is the caller's."""
+    host's (gs_client_identity, hostpki). It checks the request itself; who may ask for which role is the
+    caller's. The keyword arguments are for the host only (the route has no field for them): further names
+    and addresses a door of the ground station answers by, and a certificate that can only be a server's, so
+    that a door's key is never a caller's key anywhere."""
+    import ipaddress
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -164,14 +169,17 @@ def issue(req: SignRequest) -> dict:
                                          crl_sign=False, content_commitment=False, data_encipherment=False,
                                          key_agreement=True, encipher_only=False, decipher_only=False),
                            critical=True)
-            .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH,
-                                                  ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+            .add_extension(x509.ExtendedKeyUsage(
+                [ExtendedKeyUsageOID.SERVER_AUTH] if server_only
+                else [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
             .add_extension(x509.SubjectAlternativeName([
                 x509.UniformResourceIdentifier(f"theia:{req.role}:{req.device_id}"),
                 x509.DNSName(req.device_id),
                 # the fleet-wide role name: a client that reaches a rig by ADDRESS verifies the chain to the
                 # fleet CA and this name ("a rig of this fleet"); which rig = the CN / URI.
-                x509.DNSName(f"{req.role}.{FLEET_DNS}")]), critical=False)
+                x509.DNSName(f"{req.role}.{FLEET_DNS}"),
+                *[x509.DNSName(n) for n in extra_dns],
+                *[x509.IPAddress(ipaddress.ip_address(a)) for a in extra_ips]]), critical=False)
             .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()),
                            critical=False)
             .sign(ca_key, hashes.SHA256()))

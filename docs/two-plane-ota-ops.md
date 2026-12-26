@@ -152,8 +152,11 @@ theia target list|pin|unpin|delete|clear # manage a device / clear history
 tdb info                                 # host + build facts + the running release
 ```
 Env for the GS verbs: `$THEIA_GS_URL`, the ground station's web address
-(`http://<gs-host>:8088`; set it, the built-in default is one site's address), and
-`$THEIA_GS_KEY` (the API key; not needed through `gs-web`, which adds it).
+(`https://<gs-host>:8088`), and an operator's certificate of the fleet, which the page asks for:
+`$THEIA_GS_CA`, `$THEIA_GS_CERT`, `$THEIA_GS_CERT_KEY` (`tools/operator-cert.sh` makes the three files and prints
+the lines). At the ground station's own host the verbs may take the host's door instead:
+`THEIA_GS_URL=http://127.0.0.1:8090` with `$THEIA_GS_KEY_FILE`, the file that holds the API key (which never
+leaves that host and is on no command line).
 
 ---
 

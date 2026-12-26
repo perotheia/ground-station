@@ -30,7 +30,7 @@ services:
       # the dev server proxies /api → gs-api over the mender network
       GS_API_TARGET: "http://gs-api:8080"
     ports:
-      - "${GS_WEB_DEV_PORT:-5173}:5173"
+      - "127.0.0.1:${GS_WEB_DEV_PORT:-5173}:5173"   # a developer's own machine only: no door on every interface
     depends_on:
       - gs-api
     networks:

@@ -3,17 +3,19 @@
 One directory (`~/fleet`), two compose projects (`fleet-mender`, `fleet-gs`), every image pinned, every secret
 generated on the host into `~/fleet/secrets` (0700), nothing in git. Remove it all with the last section.
 
-**What must be true of the network:** `gs-web` adds the API key to every `/api` call it proxies
-(`web/nginx.conf.template`), so whoever can reach the web port can deploy to the fleet without a key. That is why
-`docker-compose.yml` binds that port to `GS_BIND`, by default the local address `127.0.0.1`: set it to the host's
-fleet-tailnet address, never `0.0.0.0`, and only once the page asks its caller for a certificate, or while every
-machine on that tailnet may deploy to the fleet. Until then leave it on `127.0.0.1` and go in through `ssh -L`.
+**The ground station's two doors:** the page (`gs-web`, `GS_BIND:8088`) speaks TLS and passes nothing, page or
+call, without a verified certificate of the fleet with the role `operator` (`web/nginx.conf.template`); only then
+does it add the API key to the call it proxies, and a key that a caller sends is dropped. Set `GS_BIND` to the
+host's address in the fleet zone (`GS_BIND=$TS_IP` in `.env`, then `docker compose up -d gs-web`) when people
+are to reach the page from their own machines; `gs-web` refuses to start on `0.0.0.0`. The host's door (`gs-api`,
+`127.0.0.1:8090`) asks for the API key and is for what acts at this host: the host tools, the first operator
+certificate, a run driven from here. The key never leaves the host.
 
 ## What runs
 | project | services | ports |
 |---|---|---|
 | `fleet-mender` | upstream Mender server **v4.1.5** as shipped (own traefik v3.7.15, SeaweedFS, mongo, nats), images pinned to the release | 443 on the addresses in `MENDER_BIND` (gateway, OUR certificate) |
-| `fleet-gs` | `gs-api` (FastAPI: devices, deployments, fleet PKI signer, fleet VPN keys), `gs-web` (UI + API proxy), `colony-api` (Ansible provision / orchestrate / cleanup), `gs-s3` (SeaweedFS 4.48 by digest: runtime / swp / roles / distributions / rollouts planes) | `GS_BIND:8088`; S3 only through the gateway's TLS (`https://docker.mender.io/theia-*`) and `127.0.0.1:9000` |
+| `fleet-gs` | `gs-api` (FastAPI: devices, deployments, fleet PKI signer, fleet VPN keys), `gs-web` (UI + API proxy), `colony-api` (Ansible provision / orchestrate / cleanup), `gs-s3` (SeaweedFS 4.48 by digest: runtime / swp / roles / distributions / rollouts planes) | `GS_BIND:8088` (the page: TLS, an operator's certificate); `127.0.0.1:8090` (the host's door, with the key); S3 only through the gateway's TLS (`https://docker.mender.io/theia-*`) and `127.0.0.1:9000` |
 
 ## Prerequisites
 Ubuntu 22.04+, Docker 25+ with compose v2, `git`, `openssl`, `curl`; nothing else on port 443 of the
@@ -74,6 +76,13 @@ ENV
 
 # 3. the GS
 cd ground-station && docker compose -f docker-compose.yml up -d --build   # makes its buckets by itself
+#    the page's own certificate (from the fleet CA, made here at the host; again every 90 days), then the page:
+#    until it has one, gs-web says so in its log and does not serve. Name every address the page is to answer on.
+docker compose -f docker-compose.yml exec gs-api python -m gs_api.hostpki web-cert --ip 127.0.0.1 --ip $TS_IP
+docker compose -f docker-compose.yml restart gs-web
+#    the first operator certificate, through the host's door; hand the three files to the person they are for
+GS=http://127.0.0.1:8090 GS_API_KEY_FILE=~/fleet/secrets/gs_api_key THEIA_FLEET_DIR=~/fleet/operators/<name> \
+  tools/operator-cert.sh <name>
 
 # 4. the OTA signing key (private key stays here) + its public half in the provisioning plane
 cd ~/fleet/secrets/swp-signing && (umask 077; openssl genrsa -out artifact-signing-key.pem 3072)
@@ -89,14 +98,18 @@ s3.put_object(Bucket='theia-runtime', Key='provisioning/artifact-verify-key.pem'
 ## Checks
 ```sh
 cd ~/fleet; CA=mender-server/compose/certs/mender.crt; code() { curl -s -m 10 -o /dev/null -w '%{http_code}\n' "$@"; }
-code http://127.0.0.1:8088/api/health       # 200; with GS_BIND on another address, that one
-code http://127.0.0.1:8088/api/devices      # 200: gs-web adds the key
-code http://$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' gs-api):8080/api/devices   # 401
+C=~/fleet/operators/<name>; op() { code --cacert $C/ca.crt "$@"; }      # an operator's three files (step 3)
+P=https://127.0.0.1:8088                                               # with GS_BIND on another address, that one
+op --cert $C/operator.crt --key $C/operator.key $P/api/devices         # 200: an operator passes, the page adds the key
+op $P/api/devices; op $P/api/health; op $P/                            # 403 403 403: no certificate, no call and no page
+op -H 'X-GS-Key: anything' $P/api/devices                              # 403: a key changes nothing at the page
+code http://127.0.0.1:8090/api/devices                                 # 401: the host's door asks for its key
+code -K <(printf 'header = "X-GS-Key: %s"\n' "$(cat secrets/gs_api_key)") http://127.0.0.1:8090/api/devices   # 200
 gw() { code --cacert $CA --resolve docker.mender.io:443:$TS_IP https://docker.mender.io/$1; }
 gw theia-runtime/; gw theia-runtime/provisioning/artifact-verify-key.pem; gw theia-swp/                              # 200 200 403
-docker ps --format '{{.Ports}}' | grep -oE '[0-9.]+:[0-9]+->' | sort -u   # 443 on MENDER_BIND, 8088 on GS_BIND, 9000 on 127.0.0.1
+docker ps --format '{{.Ports}}' | grep -oE '[0-9.]+:[0-9]+->' | sort -u   # 443 on MENDER_BIND, 8088 on GS_BIND, 8090 and 9000 on 127.0.0.1
 ```
-And from another machine of the host's local network: neither 80, 443, 8088 nor 9000 answers on the host's address there.
+And from another machine of the host's local network: neither 80, 443, 8088, 8090 nor 9000 answers on the host's address there.
 
 Every container has the rule to start again with the host; that a reboot brings all of it back is not tried yet.
 
@@ -108,7 +121,10 @@ Every container has the rule to start again with the host; that a reboot brings 
   `POST /api/deployments/base {"rig","kind":"provision","ip","user","role":"master","runtime_version"}`: VPN join
   (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
   Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
-- **Operator certificate** (supervisor-gui, rtdb): `GS=http://$TS_IP:8088 tools/operator-cert.sh <name>`.
+- **Operator certificate** (the page, supervisor-gui, rtdb): the first one at the host (step 3 above); a renewal
+  by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`. For a
+  browser, pack the three files: `openssl pkcs12 -export -inkey operator.key -in operator.crt -certfile ca.crt
+  -out operator.p12`, and import `ca.crt` as an authority.
 - **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (`tools/swp-publish.sh`; the
   commands are in `docs/two-plane-ota-ops.md`).
 - Rig classes: Debian rigs get everything; opkg rigs (TI Arago) get the Mender client too, from a pinned

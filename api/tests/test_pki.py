@@ -102,3 +102,49 @@ def test_the_ground_stations_own_certificate_is_still_made_and_renewed(signer, m
     assert pki.gs_client_identity()[2] == crt            # fresh: the same one
     rows = signer.get("/api/pki/issued", headers=KEY).json()["issued"]
     assert [(r["device_id"], r["role"]) for r in rows] == [("fleet-gs", "gs")] * 2
+
+
+# ── at the host: what no request can ask (gs_api.hostpki) ────────────────────────────────────────────────
+
+def test_the_host_makes_the_web_doors_certificate(signer, tmp_path):
+    """Role gs, the door's own name, the names and addresses it answers by, and a server's certificate only:
+    the door's key opens nothing as a caller."""
+    from cryptography import x509
+    from cryptography.x509.oid import ExtendedKeyUsageOID
+    from gs_api import hostpki
+    d = hostpki.make_web_cert(["gs.example.test"], ["192.0.2.10"])
+    assert d == tmp_path / "fleet-ca" / "web" and sorted(p.name for p in d.iterdir()) == ["ca.crt", "web.crt", "web.key"]
+    assert (d / "web.key").stat().st_mode & 0o777 == 0o600
+    crt = x509.load_pem_x509_certificate((d / "web.crt").read_bytes())
+    crt.verify_directly_issued_by(x509.load_pem_x509_certificate((d / "ca.crt").read_bytes()))
+    cn, role, dns = _role_of((d / "web.crt").read_text())
+    assert (cn, role) == ("gs-web", "gs") and {"gs-web", "gs.fleet.theia", "gs.example.test"} <= set(dns)
+    san = crt.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert [str(a) for a in san.get_values_for_type(x509.IPAddress)] == ["192.0.2.10"]
+    assert list(crt.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.SERVER_AUTH]
+    # a unit's and a person's certificate are a caller's too, as before
+    unit = x509.load_pem_x509_certificate(_sign(signer, "unit-0001", "rig").json()["cert_pem"].encode())
+    assert ExtendedKeyUsageOID.CLIENT_AUTH in unit.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+
+
+@pytest.mark.parametrize("bad", [(["not a name"], []), ([], ["not-an-address"])])
+def test_the_host_command_refuses_a_bad_name_or_address(signer, bad):
+    from gs_api import hostpki
+    with pytest.raises(SystemExit):
+        hostpki.make_web_cert(*bad)
+
+
+def test_the_host_signs_the_host_roles_and_nothing_else(signer, monkeypatch, capsys):
+    import io
+    from gs_api import hostpki
+    for role in ("gs", "station"):
+        monkeypatch.setattr("sys.stdin", io.StringIO(_csr("station-01")))
+        assert hostpki.main(["sign", "--role", role, "--id", "station-01"]) == 0
+        assert _role_of(capsys.readouterr().out)[:2] == ("station-01", role)
+    for role in ("rig", "operator"):                     # a unit and a person ask the route
+        with pytest.raises(SystemExit):
+            hostpki.main(["sign", "--role", role, "--id", "unit-0001"])
+        with pytest.raises(SystemExit):
+            hostpki.sign_host_role(role, "unit-0001", _csr("unit-0001"))
+    with pytest.raises(SystemExit):                      # the signer's own checks hold at the host too
+        hostpki.sign_host_role("station", "station-01", _csr("another-name"))

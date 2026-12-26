@@ -1,0 +1,200 @@
+"""The tools at the ground station's two doors (security model, rules N7, H1, A9).
+
+  the page's port (https)     the caller shows an operator's certificate of the fleet; the host's key is not sent
+  the host's door (loopback)  the key, and nothing else
+
+tools/gs.py and contrib/mcp_gs.py share one function for it (door_tls); tools/operator-cert.sh makes the first
+operator certificate at the host's door and a renewal at the page's port. The first certificate is made here
+against the real gs-api on a loopback port. The tool through the real page's port: tests/test_web_door.py.
+"""
+from __future__ import annotations
+
+import importlib.util
+import os
+import socket
+import ssl
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+OPERATOR_CERT = REPO / "tools" / "operator-cert.sh"
+
+
+def _gs_tool():
+    spec = importlib.util.spec_from_file_location("gs_tool_under_test", REPO / "tools" / "gs.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    return m
+
+
+def _operator_files(tmp: Path, monkeypatch, name: str = "alice") -> Path:
+    """A fleet CA and an operator's three files, as operator-cert.sh leaves them."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from gs_api.routers import pki
+    monkeypatch.setenv("GS_PKI_DIR", str(tmp / "fleet-ca"))
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(key, hashes.SHA256()))
+    r = pki.issue(pki.SignRequest(device_id=name, role="operator",
+                                  csr_pem=csr.public_bytes(serialization.Encoding.PEM).decode()))
+    d = tmp / "theia-fleet"
+    d.mkdir()
+    (d / "operator.key").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                       serialization.NoEncryption()))
+    (d / "operator.crt").write_text(r["cert_pem"])
+    (d / "ca.crt").write_text(r["ca_pem"])
+    return d
+
+
+@pytest.fixture
+def no_door_env(monkeypatch):
+    for v in ("THEIA_GS_CA", "THEIA_GS_CERT", "THEIA_GS_CERT_KEY", "THEIA_FLEET_DIR", "GS_API", "GS_API_KEY"):
+        monkeypatch.delenv(v, raising=False)
+
+
+def test_the_hosts_door_has_no_tls_and_keeps_the_key(no_door_env):
+    gs = _gs_tool()
+    assert gs.door_tls("http://127.0.0.1:8090") is None
+    assert gs.GS("http://127.0.0.1:8090", "the-hosts-key").key == "the-hosts-key"
+
+
+def test_the_page_asks_for_the_certificate_and_says_how_to_get_one(no_door_env, tmp_path, monkeypatch):
+    gs = _gs_tool()
+    monkeypatch.setenv("THEIA_FLEET_DIR", str(tmp_path / "nothing-here"))
+    with pytest.raises(SystemExit) as e:
+        gs.door_tls("https://gs.example.test:8088")
+    assert "operator-cert.sh" in str(e.value) and "operator.crt" in str(e.value)
+
+
+def test_at_the_page_the_tool_shows_the_certificate_and_never_the_key(no_door_env, tmp_path, monkeypatch):
+    gs = _gs_tool()
+    d = _operator_files(tmp_path, monkeypatch)
+    monkeypatch.setenv("THEIA_FLEET_DIR", str(d))
+    ctx = gs.door_tls("https://gs.example.test:8088")
+    assert isinstance(ctx, ssl.SSLContext) and ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+    assert gs.GS("https://gs.example.test:8088", "the-hosts-key").key == ""
+    # the three variables name other files than the default directory's
+    monkeypatch.setenv("THEIA_FLEET_DIR", str(tmp_path / "nothing-here"))
+    monkeypatch.setenv("THEIA_GS_CA", str(d / "ca.crt"))
+    monkeypatch.setenv("THEIA_GS_CERT", str(d / "operator.crt"))
+    monkeypatch.setenv("THEIA_GS_CERT_KEY", str(d / "operator.key"))
+    assert isinstance(gs.door_tls("https://gs.example.test:8088"), ssl.SSLContext)
+
+
+def test_the_hosts_key_comes_from_its_file(no_door_env, tmp_path, monkeypatch):
+    gs = _gs_tool()
+    f = tmp_path / "key"
+    f.write_text("the-hosts-key\n")
+    monkeypatch.setenv("GS_API_KEY_FILE", str(f))
+    assert gs.host_key() == "the-hosts-key"
+    monkeypatch.delenv("GS_API_KEY_FILE")
+    monkeypatch.setenv("GS_API_KEY", "from-the-environment")
+    assert gs.host_key() == "from-the-environment"
+
+
+def test_the_tools_default_is_the_page_and_the_mcp_server_follows_the_same_rule():
+    assert 'os.environ.get("GS_API", "https://localhost:8088")' in (REPO / "tools" / "gs.py").read_text()
+    mcp = (REPO / "contrib" / "mcp_gs.py").read_text()
+    assert 'os.environ.get("GS_API", "https://localhost:8088")' in mcp
+    assert "_gs_tool.door_tls(GS_API)" in mcp and "context=GS_TLS" in mcp
+    assert 'GS_API_KEY = "" if GS_TLS else _gs_tool.host_key()' in mcp
+
+
+# ── tools/operator-cert.sh ────────────────────────────────────────────────────────────────────────────────
+
+def _run_tool(name: str, env: dict, tmp: Path) -> subprocess.CompletedProcess:
+    e = {"PATH": os.environ["PATH"], "HOME": str(tmp / "home"), **env}
+    return subprocess.run(["bash", str(OPERATOR_CERT), name], env=e, capture_output=True, text=True, timeout=60)
+
+
+@pytest.fixture
+def host_door(tmp_path, monkeypatch):
+    """The real gs-api on a loopback port: the host's door."""
+    import uvicorn
+    from gs_api.app import create_app
+    monkeypatch.setenv("GS_PKI_DIR", str(tmp_path / "fleet-ca"))
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="error"))
+    t = threading.Thread(target=server.run, daemon=True)
+    t.start()
+    deadline = time.time() + 20
+    while not server.started:
+        assert time.time() < deadline, "gs-api did not start"
+        time.sleep(0.05)
+    yield f"http://127.0.0.1:{port}"
+    server.should_exit = True
+    t.join(timeout=10)
+
+
+def test_the_first_operator_certificate_is_made_at_the_hosts_door(host_door, tmp_path):
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    out = tmp_path / "for-alice"
+    keyfile = tmp_path / "the-hosts-key"
+    keyfile.write_text(os.environ["GS_API_KEY"] + "\n")
+    # curl is wrapped by a recorder: the key must reach it on no command line
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    real = subprocess.run(["bash", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
+    (fake / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/curl-args"\nexec {real} "$@"\n')
+    (fake / "curl").chmod(0o755)
+    r = _run_tool("alice", {"GS": host_door, "GS_API_KEY_FILE": str(keyfile), "THEIA_FLEET_DIR": str(out),
+                            "PATH": f"{fake}:{os.environ['PATH']}"}, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert os.environ["GS_API_KEY"] not in (tmp_path / "curl-args").read_text()
+    assert sorted(p.name for p in out.iterdir()) == ["ca.crt", "operator.crt", "operator.key"]
+    assert (out / "operator.key").stat().st_mode & 0o777 == 0o600
+    crt = x509.load_pem_x509_certificate((out / "operator.crt").read_bytes())
+    crt.verify_directly_issued_by(x509.load_pem_x509_certificate((out / "ca.crt").read_bytes()))
+    assert crt.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "alice"
+    assert crt.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)[0].value == "operator"
+    for var in ("THEIA_GS_CA", "THEIA_GS_CERT", "THEIA_GS_CERT_KEY", "THEIA_COM_TLS_CLIENT_CERT"):
+        assert f"export {var}={out}/" in r.stdout
+    assert os.environ["GS_API_KEY"] not in r.stdout + r.stderr
+
+
+def test_the_hosts_door_refuses_the_tool_without_the_key(host_door, tmp_path):
+    r = _run_tool("alice", {"GS": host_door, "THEIA_FLEET_DIR": str(tmp_path / "x")}, tmp_path)
+    assert r.returncode != 0 and "GS_API_KEY_FILE" in r.stderr
+    r = _run_tool("alice", {"GS": host_door, "GS_API_KEY": "not-the-key", "THEIA_FLEET_DIR": str(tmp_path / "y")}, tmp_path)
+    assert r.returncode != 0 and not (tmp_path / "y" / "operator.crt").exists()
+
+
+@pytest.mark.parametrize("gs", ["http://192.0.2.10:8090", "http://gs.example.test:8088"])
+def test_the_tool_never_sends_the_hosts_key_over_a_network(gs, tmp_path):
+    r = _run_tool("alice", {"GS": gs, "GS_API_KEY": "the-hosts-key", "THEIA_FLEET_DIR": str(tmp_path / "x")}, tmp_path)
+    assert r.returncode != 0 and "not sent over a network" in r.stderr
+
+
+def test_a_renewal_at_the_page_shows_the_certificate_and_not_the_key(tmp_path, monkeypatch):
+    """curl is replaced by a recorder: which flags the tool gives it at the page's port."""
+    d = _operator_files(tmp_path, monkeypatch)
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CURL_ARGS"\nexit 22\n')
+    (fake / "curl").chmod(0o755)
+    args = tmp_path / "curl-args"
+    r = _run_tool("alice", {"GS": "https://gs.example.test:8088", "GS_API_KEY": "the-hosts-key", "THEIA_FLEET_DIR": str(d),
+                            "PATH": f"{fake}:{os.environ['PATH']}", "CURL_ARGS": str(args)}, tmp_path)
+    assert r.returncode == 22                                   # the recorder's answer: the call was made
+    got = args.read_text().splitlines()
+    for flag, f in (("--cacert", "ca.crt"), ("--cert", "operator.crt"), ("--key", "operator.key")):
+        assert got[got.index(flag) + 1] == str(d / f)
+    assert not any("X-GS-Key" in a or "the-hosts-key" in a for a in got)
+    assert got[-1] == "https://gs.example.test:8088/api/pki/sign"
+
+
+def test_the_page_refuses_the_tool_without_a_certificate_in_hand(tmp_path):
+    r = _run_tool("alice", {"GS": "https://gs.example.test:8088", "GS_API_KEY": "the-hosts-key",
+                            "THEIA_FLEET_DIR": str(tmp_path / "empty")}, tmp_path)
+    assert r.returncode != 0 and "the first one is made at the ground station's host" in r.stderr
