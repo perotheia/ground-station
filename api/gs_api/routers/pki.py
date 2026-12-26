@@ -23,7 +23,7 @@ import os
 import re
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/pki", tags=["pki"])
@@ -105,8 +105,19 @@ def issued() -> dict:
 
 
 @router.post("/sign")
-def sign(req: SignRequest) -> dict:
-    """The network's door to the signer: a unit's or a person's certificate, never the ground station's own."""
+def sign(req: SignRequest, x_gs_door: str = Header(default=""), x_gs_caller: str = Header(default="")) -> dict:
+    """The network's door to the signer: a unit's or a person's certificate, never the ground station's own.
+
+    A call that came by the page carries the page's mark (X-GS-Door) and the name of the certificate the caller
+    showed there (X-GS-Caller); gs-web sets both itself and replaces whatever the caller sent. By the page a
+    person gets only their OWN certificate again. A new person's certificate and every board's are made at the
+    host's door, by the fleet owner at the host (security model, rules A3 and A9)."""
+    if x_gs_door:        # any mark at all is the page's: what is not plainly the host's door gets the narrow rule
+        if req.role != "operator" or not x_gs_caller or req.device_id != x_gs_caller:
+            raise HTTPException(status_code=403, detail=(
+                "through the page a person gets only their own certificate again (role operator, the name of "
+                "the certificate shown); a new person's and every board's certificate are made at the ground "
+                "station's host"))
     if req.role in HOST_ROLES:
         raise HTTPException(status_code=403, detail=f"the role {req.role!r} is made at the host only, "
                                                     "not by a request")

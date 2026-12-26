@@ -148,3 +148,41 @@ def test_the_host_signs_the_host_roles_and_nothing_else(signer, monkeypatch, cap
             hostpki.sign_host_role(role, "unit-0001", _csr("unit-0001"))
     with pytest.raises(SystemExit):                      # the signer's own checks hold at the host too
         hostpki.sign_host_role("station", "station-01", _csr("another-name"))
+
+
+# ── by the page a person gets only their own certificate again ───────────────────────────────────────────
+
+def _by_the_page(caller: str) -> dict:
+    """The headers gs-web sets on a call it lets through (web/nginx.conf.template)."""
+    return {**KEY, "X-GS-Door": "page", "X-GS-Caller": caller}
+
+
+def test_by_the_page_a_person_renews_their_own_certificate(signer):
+    r = _sign(signer, "alice", "operator", headers=_by_the_page("alice"))
+    assert r.status_code == 200 and _role_of(r.json()["cert_pem"])[:2] == ("alice", "operator")
+
+
+@pytest.mark.parametrize("device_id, role", [("bob", "operator"),        # another person
+                                             ("unit-0001", "rig"),       # a board
+                                             ("alice", "rig"),           # their own name as a board
+                                             ("alice", "gs"), ("fleet-gs", "operator")])
+def test_by_the_page_nothing_else_is_signed(signer, device_id, role):
+    before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
+    r = _sign(signer, device_id, role, headers=_by_the_page("alice"))
+    assert r.status_code == 403, r.text
+    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
+
+
+@pytest.mark.parametrize("headers", [{"X-GS-Door": "page"},                          # the page's mark, no name
+                                     {"X-GS-Door": "page", "X-GS-Caller": ""},
+                                     {"X-GS-Door": "anything", "X-GS-Caller": "bob"}])  # any mark is the page's
+def test_a_marked_call_without_the_callers_own_name_is_refused(signer, headers):
+    assert _sign(signer, "alice", "operator", headers={**KEY, **headers}).status_code == 403
+
+
+def test_at_the_hosts_door_a_new_person_and_a_board_are_signed(signer):
+    """No mark: the host's door (the key). The first certificate of a person, and every board's."""
+    assert _sign(signer, "bob", "operator").status_code == 200
+    assert _sign(signer, "unit-0001", "rig").status_code == 200
+    # a name alone, without the page's mark, narrows nothing and widens nothing
+    assert _sign(signer, "unit-0002", "rig", headers={**KEY, "X-GS-Caller": "alice"}).status_code == 200

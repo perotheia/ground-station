@@ -9,7 +9,9 @@
 #   - its role must be operator. A board's certificate (role rig) is of the fleet and is refused: a board is
 #     no person. The ground station's own services (role gs) do not come in by this door either;
 #   - the API key is added only here, after that proof, and REPLACES whatever X-GS-Key the caller sent:
-#     a key in a caller's hand changes nothing at this door.
+#     a key in a caller's hand changes nothing at this door;
+#   - gs-api is told that the call came by the page and whose certificate was shown (X-GS-Door, X-GS-Caller,
+#     both set here), so that what belongs to the host's door stays there.
 # The role is read from the certificate's subject (OU), which the fleet's signer writes itself and never
 # copies from a request; its names cannot hold a comma or an equals sign (api/gs_api/routers/pki.py).
 #
@@ -19,6 +21,12 @@
 map $ssl_client_s_dn $gs_role {
     default "";
     "~(^|,)OU=operator(,|$)" operator;
+}
+# The name in the verified certificate (its CN), handed to gs-api so that it knows WHO asks: by the page a
+# person gets only their own certificate again (api/gs_api/routers/pki.py, sign).
+map $ssl_client_s_dn $gs_name {
+    default "";
+    "~(?:^|,)CN=(?<cn>[^,]+)" $cn;
 }
 map "$ssl_client_verify:$gs_role" $gs_person {
     default 0;
@@ -63,6 +71,9 @@ server {
         proxy_set_header Host $host;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-GS-Key "${GS_API_KEY}";
+        # the page's mark and the caller's verified name: set here, replacing whatever the caller sent
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Caller $gs_name;
         proxy_read_timeout 900s;   # /api/deployments/base waits for the play (a provision takes minutes; 60 s gave a 504)
         proxy_send_timeout 900s;
     }

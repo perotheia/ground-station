@@ -51,7 +51,9 @@ The ground station has two doors:
   what acts at the host itself (the host tools, the first operator certificate, a run driven from the host).
 
 The roles that are the ground station's own (`gs`, `station`) and the page's certificate are made at the host
-only, by `python -m gs_api.hostpki` inside the container; `/api/pki/sign` gives a board's and a person's.
+only, by `python -m gs_api.hostpki` inside the container; `/api/pki/sign` gives a board's and a person's. By the
+page it gives a person only their own certificate again (the page tells `gs-api` whose certificate was shown); a
+new person's and every board's are asked at the host's door.
 
 ## Extending (monitoring + goodies)
 

@@ -46,7 +46,7 @@ MENDER_SERVER_DIR=~/fleet/mender-server ground-station/mender/server/up.sh token
 # 2. secrets + the GS environment
 (umask 077; ssh-keygen -q -t ed25519 -N "" -C fleet-gs@$(hostname) -f secrets/fleet_ssh
  for s in s3_secret gs_api_key colony_api_key; do openssl rand -hex 24 > secrets/$s; done
- mkdir -p secrets/fleet-ca secrets/swp-signing theia-ws)
+ mkdir -p secrets/fleet-ca/web secrets/swp-signing theia-ws)   # fleet-ca/web: the page's certificate, made in step 3
 (umask 077; cat > ground-station/.env <<ENV
 COMPOSE_PROJECT_NAME=fleet-gs
 MENDER_NETWORK=fleet-mender_default
@@ -74,12 +74,12 @@ ENV
 )
 [ -e "$HOME/.config/colony-fleet/ts_api_token" ] || sed -i /^TS_API_TOKEN_PATH=/d ground-station/.env   # or Docker makes a folder of that name
 
-# 3. the GS
-cd ground-station && docker compose -f docker-compose.yml up -d --build   # makes its buckets by itself
-#    the page's own certificate (from the fleet CA, made here at the host; again every 90 days), then the page:
-#    until it has one, gs-web says so in its log and does not serve. Name every address the page is to answer on.
+# 3. the GS: the signer first, then the page's own certificate (from the fleet CA, made here at the host), then
+#    the page, which does not serve without one. Name every address the page is to answer on.
+cd ground-station && docker compose -f docker-compose.yml up -d --build gs-s3 colony-api gs-api   # all but the page; makes its buckets by itself
 docker compose -f docker-compose.yml exec gs-api python -m gs_api.hostpki web-cert --ip 127.0.0.1 --ip $TS_IP
-docker compose -f docker-compose.yml restart gs-web
+docker compose -f docker-compose.yml up -d --build
+#    the page's certificate lives 90 days: the same web-cert line again, then `docker compose restart gs-web`
 #    the first operator certificate, through the host's door; hand the three files to the person they are for
 GS=http://127.0.0.1:8090 GS_API_KEY_FILE=~/fleet/secrets/gs_api_key THEIA_FLEET_DIR=~/fleet/operators/<name> \
   tools/operator-cert.sh <name>
@@ -121,8 +121,10 @@ Every container has the rule to start again with the host; that a reboot brings 
   `POST /api/deployments/base {"rig","kind":"provision","ip","user","role":"master","runtime_version"}`: VPN join
   (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
   Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
-- **Operator certificate** (the page, supervisor-gui, rtdb): the first one at the host (step 3 above); a renewal
-  by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`. For a
+- **Operator certificate** (the page, supervisor-gui, rtdb): a person's first one at the host (step 3 above); a
+  renewal by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`.
+  By the page a person gets only their own certificate again; a board's certificate is made by the provisioning,
+  which asks the signer inside the host. For a
   browser, pack the three files: `openssl pkcs12 -export -inkey operator.key -in operator.crt -certfile ca.crt
   -out operator.p12`, and import `ca.crt` as an authority.
 - **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (`tools/swp-publish.sh`; the

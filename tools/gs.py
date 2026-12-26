@@ -15,7 +15,7 @@ This is NOT colony. colony does the factory runtime+services install. The USER
 installs + updates software, via the web UI or this script (or the MCP in contrib/).
 
 Usage:
-  gs.py [--api URL] [--key KEY] <command> [args]
+  gs.py [--api URL] <command> [args]
 
   devices                          list enrolled rigs (fleet/artifact/health)
   apps                             the app vendoring catalog (fleet/app/versions)
@@ -65,14 +65,14 @@ def door_tls(base: str):
     return ctx
 
 
-def host_key(given: str = "") -> str:
-    """The host's key: from the file $GS_API_KEY_FILE names (so that it is on no command line), else
-    $GS_API_KEY, else what was given."""
+def host_key() -> str:
+    """The host's key: from the file $GS_API_KEY_FILE names, else $GS_API_KEY. Never from an argument:
+    a command line is readable by every user of the host."""
     f = os.environ.get("GS_API_KEY_FILE", "")
     if f:
         with open(f) as fh:
             return fh.read().strip()
-    return os.environ.get("GS_API_KEY", "") or given
+    return os.environ.get("GS_API_KEY", "")
 
 
 class GS:
@@ -123,7 +123,7 @@ class GS:
 
 def _client(args) -> GS:
     base = args.api or os.environ.get("GS_API", "https://localhost:8088")
-    key = args.key or host_key()
+    key = host_key()
     return GS(base, key)
 
 
@@ -196,7 +196,7 @@ def main() -> int:
     p = argparse.ArgumentParser(prog="gs", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--api", help="GS API base URL ($GS_API)")
-    p.add_argument("--key", help="X-GS-Key, the host's door only; it shows in the process list: prefer $GS_API_KEY_FILE")
+    # no --key: a key on a command line is readable by every user of the host. $GS_API_KEY_FILE names its file.
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("devices").set_defaults(fn=cmd_devices)
     sub.add_parser("apps").set_defaults(fn=cmd_apps)

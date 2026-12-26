@@ -41,7 +41,7 @@ DOOR_KEY = "the-doors-own-key"
 STUB_CONF = """
 server {
     listen 8080;
-    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri"}'; }
+    location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller"}'; }
 }
 """
 
@@ -165,7 +165,8 @@ def _refused(status: int, body: str) -> None:
 
 def test_an_operator_passes_and_the_door_adds_its_own_key(door):
     status, body = _call(door, door["ours"]["operator"], "/api/deployments?x=1")
-    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/deployments?x=1"}
+    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/deployments?x=1",
+                                                  "door": "page", "caller": "alice"}
 
 
 def test_an_operator_gets_the_page(door):
@@ -212,7 +213,16 @@ def test_a_key_in_a_callers_hand_changes_nothing(door):
     _refused(*_call(door, door["ours"]["rig"], headers={"X-GS-Key": DOOR_KEY}))
     # an operator who sends a key of their own: the door's key replaces it
     status, body = _call(door, door["ours"]["operator"], headers={"X-GS-Key": "a-callers-own-key"})
-    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/fleet"}
+    assert status == 200 and json.loads(body) == {"key": DOOR_KEY, "uri": "/api/fleet", "door": "page", "caller": "alice"}
+
+
+def test_the_page_tells_gs_api_who_asks_and_a_caller_cannot_say_otherwise(door):
+    """The page's mark and the verified name are the page's own: what a caller sends in their place is dropped."""
+    for sent in ({"X-GS-Door": "", "X-GS-Caller": "bob"}, {"X-GS-Door": "host", "X-GS-Caller": "fleet-gs"},
+                 {"X-GS-Caller": ""}):
+        status, body = _call(door, door["ours"]["operator"], headers=sent)
+        got = json.loads(body)
+        assert status == 200 and (got["door"], got["caller"]) == ("page", "alice"), (sent, got)
 
 
 def test_the_scriptable_tool_passes_with_the_operators_files_and_sends_no_key(door, monkeypatch):
@@ -227,7 +237,8 @@ def test_the_scriptable_tool_passes_with_the_operators_files_and_sends_no_key(do
     monkeypatch.setenv("THEIA_GS_CERT", str(op / "crt.pem"))
     monkeypatch.setenv("THEIA_GS_CERT_KEY", str(op / "key.pem"))
     base = f"https://localhost:{door['port']}"
-    assert gs.GS(base, "a-callers-own-key")._req("GET", "/devices") == {"key": DOOR_KEY, "uri": "/api/devices"}
+    assert gs.GS(base, "a-callers-own-key")._req("GET", "/devices") == {"key": DOOR_KEY, "uri": "/api/devices",
+                                                                        "door": "page", "caller": "alice"}
     monkeypatch.setenv("THEIA_GS_CERT", str(door["ours"]["rig"] / "crt.pem"))          # a board's certificate
     monkeypatch.setenv("THEIA_GS_CERT_KEY", str(door["ours"]["rig"] / "key.pem"))
     with pytest.raises(SystemExit) as e:

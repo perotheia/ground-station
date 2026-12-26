@@ -99,6 +99,16 @@ def test_the_hosts_key_comes_from_its_file(no_door_env, tmp_path, monkeypatch):
     assert gs.host_key() == "from-the-environment"
 
 
+def test_the_scriptable_tool_takes_no_key_on_its_command_line(no_door_env, monkeypatch, capsys):
+    """A command line is readable by every user of the host: the key comes from its file."""
+    gs = _gs_tool()
+    monkeypatch.setattr("sys.argv", ["gs", "--api", "http://127.0.0.1:9", "--key", "the-hosts-key", "devices"])
+    with pytest.raises(SystemExit) as e:
+        gs.main()
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "usage: gs [-h] [--api API]" in err and "[--key" not in err
+
+
 def test_the_tools_default_is_the_page_and_the_mcp_server_follows_the_same_rule():
     assert 'os.environ.get("GS_API", "https://localhost:8088")' in (REPO / "tools" / "gs.py").read_text()
     mcp = (REPO / "contrib" / "mcp_gs.py").read_text()

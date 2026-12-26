@@ -11,7 +11,9 @@
 #
 # A RENEWAL is made from anywhere in the fleet zone, through the page's port, with the certificate you hold:
 #   GS=https://<ground station>:8088 tools/operator-cert.sh <your-name>
-# No key is sent there, and one would change nothing.
+# No key is sent there, and one would change nothing. By the page you get only YOUR OWN certificate again:
+# <your-name> must be the name in the certificate you hold. Another person's first certificate, and every
+# board's, are made at the ground station's host.
 #
 # Writes ~/.config/theia-fleet/{ca.crt,operator.crt,operator.key} and prints the environment to use:
 #   THEIA_COM_TLS_CA / THEIA_COM_TLS_CLIENT_CERT / THEIA_COM_TLS_CLIENT_KEY   (read by supervisor-gui + rtdb)
