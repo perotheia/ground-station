@@ -9,6 +9,8 @@
     docker compose run --rm --no-deps -v /security-vault-spare:/security-vault-spare gs-vault \
         vaultctl spare-make FLEET        (once, with the spare's disk mounted; then the disk is put away)
     docker compose exec -T gs-vault vaultctl release-key FLEET --spare > artifact-verify-key-spare.pem
+    docker compose run --rm --no-deps -T -v /security-vault-spare:/security-vault-spare gs-vault \
+        vaultctl spare-sign FLEET < unsigned.mender > signed.mender     (the day the spare is needed)
     docker compose exec gs-vault vaultctl people FLEET
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --role operator [--role release] < their-key.pub
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
@@ -73,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("fleet")
     sp.add_argument("--emulated", action="store_true", help="the spare vault is on the vault's own disk: a station "
                                                             "for trying things; the fleet is marked so")
+    sub.add_parser("spare-sign", help="sign an update with the SPARE release key (its disk mounted for this run): "
+                                      "the unsigned update on stdin, the signed one on stdout").add_argument("fleet")
     lg = sub.add_parser("log", help="the fleet's log, newest last")
     lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
     m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
@@ -129,6 +133,24 @@ def main(argv: list[str] | None = None) -> int:
             print(f"the spare release key of {a.fleet!r} is made in {s['place']} (key sha256 {s['key_sha256'][:16]}...)"
                   + ("; the fleet is marked \"spare: emulated\"" if s["emulated"] else
                      ". Unmount that disk now and put it away; the signer never needs it"), file=sys.stderr)
+        elif a.cmd == "spare-sign":
+            import shutil
+            import tempfile
+            from . import spare
+            if sys.stdin.isatty() or sys.stdout.isatty():
+                raise Refused("spare-sign reads the unsigned update on stdin and writes the signed one to stdout: "
+                              "vaultctl spare-sign FLEET < unsigned.mender > signed.mender", 422)
+            with tempfile.TemporaryDirectory(prefix="spare-sign-") as d:
+                src, out = Path(d) / "in.mender", Path(d) / "out.mender"
+                with open(src, "wb") as f:
+                    shutil.copyfileobj(sys.stdin.buffer, f)
+                s = spare.sign(a.fleet, src, out)          # refused: nothing is written to stdout
+                with open(out, "rb") as f:
+                    shutil.copyfileobj(f, sys.stdout.buffer)
+                sys.stdout.buffer.flush()
+            print(f"{s['artifact']} is signed with the SPARE release key of {a.fleet!r} (manifest sha256 "
+                  f"{s['manifest_sha256']}, key sha256 {s['key_sha256'][:16]}...). Unmount the disk and put it away.",
+                  file=sys.stderr)
         elif a.cmd == "log":
             for r in store.log_lines(a.fleet, a.last):
                 print(json.dumps(r, sort_keys=True))

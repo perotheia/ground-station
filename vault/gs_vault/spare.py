@@ -11,6 +11,10 @@ signer's container never has that folder mounted: nothing that serves a request 
     <spare>/<fleet>/release-spare.key, .pub     the spare key (0400) and its public half
     <spare>/<fleet>/made.json                   when, and whether on a disk of its own; written LAST
     <vault>/<fleet>/release/spare.pub           the public half, in the vault
+
+On the day the spare is needed, the same hand signs an update with it (`sign`): the disk mounted for the one
+run, no person's signature asked, because holding the disk is the proof. It signs an update's manifest and
+nothing else, and the vault's log has a line for it.
 """
 from __future__ import annotations
 
@@ -22,11 +26,10 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from . import certs, store
-from .store import Refused
+from . import certs, store, update_file
+from .store import AT_THE_HOST, Refused
 
 PEM = serialization.Encoding.PEM
-AT_THE_HOST = "the fleet owner's command at the host"
 
 
 def spare_root() -> Path:
@@ -195,3 +198,43 @@ def make(fleet: str, emulated: bool = False) -> dict:
     store.log(fleet, what, AT_THE_HOST, True, key_sha256=checksum, emulated=emulated)
     return {"fleet": fleet, "public_key_pem": public.decode(), "key_sha256": checksum, "emulated": emulated,
             "place": str(d)}
+
+
+def sign(fleet: str, src: Path, out: Path) -> dict:
+    """Sign an update with the fleet's SPARE release key: the fleet owner's command at the host, with the
+    spare's disk mounted for this run. The file is checked against its manifest first, as the release tool
+    does; the key signs the manifest and nothing else; the result is checked with the spare's public half in
+    the vault before it is written. A line of the vault's log names the update, the checksum and the spare."""
+    import hashlib
+    from . import signer                          # (the host's command may load the signer; never the other way)
+    what, more = "a release signature by the spare key", {}
+    release = store.fleet_dir(fleet) / "release"
+    try:
+        if not (release / "spare.pub").exists():
+            raise Refused(f"the fleet {fleet!r} has no spare release key (vaultctl spare-make)", 409)
+        key_file = _place(fleet) / "release-spare.key"
+        if not key_file.is_file():
+            raise Refused(f"the spare vault holds no key for the fleet {fleet!r} ({key_file.parent}): is the "
+                          "right disk mounted?", 409)
+        key = serialization.load_pem_private_key(key_file.read_bytes(), password=None)
+        public = serialization.load_pem_public_key((release / "spare.pub").read_bytes())
+        checksum = certs.key_checksum(public)
+        if certs.key_checksum(key.public_key()) != checksum:
+            raise Refused(f"the key on this disk is not the spare of the fleet {fleet!r} that the vault knows "
+                          f"(key sha256 {checksum[:16]}...): nothing is signed", 409)
+        try:
+            manifest, artifact = update_file.read_update(src)
+        except update_file.NotAnUpdate as e:
+            raise Refused(str(e).replace(str(src), "the file"), 422) from None
+        signer.a_manifest(manifest)
+        more = {"artifact": artifact, "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "key_sha256": checksum}
+        raw = certs.manifest_signature(key, manifest)
+        if not certs.manifest_signature_holds(public, manifest, raw):
+            raise Refused("the signature does not verify with the spare's public half: nothing is written", 500)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason, **more)
+        raise
+    import base64
+    update_file.write_signed(src, out, base64.b64encode(raw))
+    store.log(fleet, what, AT_THE_HOST, True, spare=True, **more)
+    return {"fleet": fleet, **more}

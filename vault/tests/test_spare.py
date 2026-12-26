@@ -62,7 +62,7 @@ def test_the_spare_is_made_into_the_spare_vault_and_only_its_public_half_comes_b
     assert state["spare"] == "made" and not [n for n in state["notices"] if "spare" in n]
     row = store.log_lines("a")[-1]
     assert (row["what"], row["for"], row["result"], row["emulated"]) == (
-        "the spare release key", "the fleet owner's command at the host", "given", False)
+        "the spare release key", "at the host", "given", False)
     assert row["key_sha256"] == now["spare_key_sha256"] and "PRIVATE" not in str(row)
     # the spare is a key of its own that signs: an update signed by it verifies with the spare's public half
     sig = key.sign(b"a manifest", ec.ECDSA(hashes.SHA256()))
@@ -228,7 +228,8 @@ def test_the_signer_never_opens_the_spare_vault(place, vault):
         if f.name == "spare.py":
             continue
         if f.name == "vaultctl.py":       # the host command: names the spare vault in its help, loads spare.py in one place
-            assert text.count("from . import spare") == 1 and "spare-make" in text.split("from . import spare")[0].rsplit("elif", 1)[1]
+            uses = text.split("from . import spare")          # each time inside one of the two spare commands
+            assert len(uses) == 3 and all('a.cmd == "spare-' in u.rsplit("elif", 1)[1] for u in uses[:-1])
             assert "GS_VAULT_SPARE_DIR" not in text and "release-spare" not in text
             continue
         assert not [w for w in words if w in text], f"{f.name} names the spare vault"

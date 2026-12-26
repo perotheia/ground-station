@@ -140,6 +140,14 @@ sudo umount /mnt/spare                               # and the disk goes where t
 #    network, and a file the run cannot see (the image's file, from inside the container), cannot be told
 #    and is refused. If the run stops half-way (the disk full, pulled out), run it again: a folder without
 #    its last note (made.json) was never the fleet's spare and is made anew.
+#    A fleet whose spare is lost has ONE release key until a new one is given to every board (not built yet),
+#    and no command can know it: the fleet owner looks at the spare's disk when they look at the vault.
+#    THE DAY THE SPARE IS NEEDED the fleet owner signs an update with it, here, the disk mounted for that run.
+#    No person's signature is asked: holding the disk is the proof. The command checks the file against its
+#    manifest as the release tool does, signs the manifest and nothing else, and the vault's log has the line
+#    (the update's name, the checksum, the spare, at the host). The signer itself never has the spare:
+#      dc run --rm --no-deps -T -v /mnt/spare/security-vault-spare:/security-vault-spare gs-vault \
+#        vaultctl spare-sign main < <unsigned update>.mender > <signed>.mender
 publish() { docker exec -i gs-api python -c "
 import boto3, os, sys
 s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['MINIO_USER'],

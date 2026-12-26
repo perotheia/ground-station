@@ -231,7 +231,7 @@ def person_certificate(fleet: str, text: bytes, signature: str) -> dict:
     return {**out, "name": name}
 
 
-def _a_manifest(manifest: bytes) -> None:
+def a_manifest(manifest: bytes) -> None:
     """What the release key signs is an update's manifest and nothing else: lines of a SHA-256 and a part's
     name, as the update tool writes them, with the two parts every update has."""
     if not manifest or len(manifest) > MAX_MANIFEST:
@@ -280,7 +280,7 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
         artifact, want = f.get("artifact"), f.get("manifest_sha256")
         if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact):
             raise Refused("artifact: the update's name, in the signed text", 422)
-        _a_manifest(manifest)
+        a_manifest(manifest)
         import hashlib
         if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
             raise Refused("the manifest is not the one whose checksum this person signed")
@@ -288,14 +288,7 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
         if not kf.exists():
             raise Refused(f"the fleet {fleet!r} has no release key", 409)
         rel = serialization.load_pem_private_key(kf.read_bytes(), password=None)
-        if isinstance(rel, rsa.RSAPrivateKey):
-            raw = rel.sign(manifest, padding.PKCS1v15(), hashes.SHA256())
-        elif isinstance(rel, ec.EllipticCurvePrivateKey) and rel.curve.name == "secp256r1":
-            from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
-            r, s = decode_dss_signature(rel.sign(manifest, ec.ECDSA(hashes.SHA256())))
-            raw = r.to_bytes(32, "big") + s.to_bytes(32, "big")        # the update tool's form: r and s
-        else:
-            raise Refused("this fleet's release key is of a kind the update client does not check", 409)
+        raw = certs.manifest_signature(rel, manifest)
     except Refused as e:
         try:
             store.log(fleet, what, who, False, e.reason)
