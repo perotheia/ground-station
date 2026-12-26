@@ -526,6 +526,7 @@ def fleet_new(fleet: str) -> dict:
     store.set_default_fleet_if_none(fleet)
     store.log(fleet, "a new fleet: its CA and its release key", AT_THE_HOST, True, ca_name=name)
     _own(store.root() / fleet)
+    _own(store.root() / ".default-fleet")
     return fleet_state(fleet)
 
 
@@ -735,6 +736,7 @@ def move_in(fleet: str, ca_from: Path, release_from: Path | None, units: list[di
     store.log(fleet, "the move into the vault: the CA and the release key from before", AT_THE_HOST, True,
               ca_name=name, units=len(units), release_key=plan["release_key"])
     _own(store.root() / fleet)
+    _own(store.root() / ".default-fleet")      # written by this deed when it made the first fleet
     return {**plan, "moved": True}
 
 

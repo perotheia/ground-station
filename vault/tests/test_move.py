@@ -253,3 +253,21 @@ def test_the_command_asks_for_the_list_of_boards_and_for_the_yes(vault, old, tmp
     assert vaultctl.main(base + ["--finish"]) == 0 and "no way back" in capsys.readouterr().out
     assert vaultctl.main(["log", "main"]) == 0
     assert capsys.readouterr().out.count('"for": "at the host"') == 2
+
+
+@pytest.mark.parametrize("deed", ["move-in", "fleet-new"])
+def test_a_deed_run_as_root_leaves_every_file_it_wrote_to_the_vaults_user(vault, old, monkeypatch, deed):
+    """The move runs as root to read the old places (`--user 0`). Every file it writes into the vault, the
+    default fleet's name included, is then the vault's user's: else the signer cannot read it (found on the
+    host in part C: web-cert refused with 'Permission denied: .default-fleet')."""
+    import os
+    given = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(os, "chown", lambda p, uid, gid: given.append(str(p)))
+    if deed == "move-in":
+        signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=True)
+    else:
+        signer.fleet_new("main")
+    written = {str(p) for p in vault.rglob("*")}
+    assert written and written <= set(given), sorted(written - set(given))
+    assert str(vault / ".default-fleet") in given
