@@ -77,7 +77,7 @@ def parse_tasks(log: str) -> dict:
 
 
 def rig_class(log: str) -> tuple[str | None, list[str] | None]:
-    """(rig_class, skipped_by_design) from provision's `rig_class=opkg; skipped by design: a, b` line."""
+    """(rig_class, skipped_by_design) from provision's `rig_class=debian; skipped by design: a, b` line."""
     m = None
     for m in _RIG_CLASS_RE.finditer(log or ""):
         pass

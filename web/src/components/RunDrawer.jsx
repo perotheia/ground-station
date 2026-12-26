@@ -141,7 +141,6 @@ function useRun(runId, onRunState) {
 const ACCEPTED_TEXT = (v, note) => {
   if (v === true) return ['accepted in Mender (identity = the device name, key read from the board)', 'text-ok']
   if (v === false) return [`NOT accepted: ${note || 'no matching Mender auth set'}`, 'text-amber-300']
-  if (v === 'not-a-mender-rig') return ['no Mender on this rig (by design: opkg rig)', 'text-slate-300']
   return null
 }
 

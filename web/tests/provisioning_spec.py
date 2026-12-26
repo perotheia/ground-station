@@ -12,7 +12,7 @@ station starts a run (POST /api/rigs with its run, as tools/station.py does;
 without a run: 403) -> the page finds it (the Run drawer opens, progresses,
 polls serially every 2 s) -> page reload resumes the drawer -> a second run of
 the same name is 409 -> success with the result -> a failing run shows the
-failed task -> an opkg rig shows its skipped-by-design items -> Deploy runtime
+failed task -> Deploy runtime
 from a row. Exit code 0 = all passed.
 
 env: CHROME (chromium binary), SHOTS_DIR (screenshots), MOCK_PORT, MOCK_RUN_SECONDS.
@@ -275,18 +275,8 @@ def run(env):
         shot(page, "drawer-provision-failure")
         page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
 
-        # ── 9. an opkg (SK-like) rig: skipped by design, no Mender ──
-        station_run(page, "sk-2", "192.0.2.32", role="zonal")
-        st = wait_status(page, ["success", "failure"], RUN_S + 15)
-        rtxt = page.get_by_test_id("run-result").inner_text() if st == "success" else ""
-        check("opkg rig: skipped by design + no Mender", "skipped by design" in rtxt and "no Mender" in rtxt, rtxt[:200])
-        shot(page, "drawer-opkg-skipped-by-design")
-        page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
+        # ── 9. Deploy runtime from a row -> the same drawer ──
         open_fleet(page)
-        expect(page.get_by_test_id("row-sk-2").get_by_test_id("src-colony")).to_be_visible(timeout=15000)
-        check("the new opkg rig is a colony-only row", True)
-
-        # ── 10. Deploy runtime from a row -> the same drawer ──
         page.get_by_test_id("deploy-ai64-proto").click()
         dlg = page.get_by_test_id("deploy-runtime")
         expect(dlg.locator("select[name=runtime_version]")).to_be_visible(timeout=10000)

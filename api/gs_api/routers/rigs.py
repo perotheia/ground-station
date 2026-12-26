@@ -15,8 +15,7 @@ After a successful provision the GS accepts the device's pending Mender auth set
 set whose identity device_id == the rig name AND whose public key equals the key provision read from the rig
 over ssh (COLONY_MENDER_PUBKEY; polling up to ACCEPT_TIMEOUT s; no key reported = no auto-accept, the run says
 "accept manually"), then writes the tags (name,
-role, rig_class, local_ip, remote_ip = the tailnet address, base fields). An opkg rig has no Mender client:
-no accept, accepted = "not-a-mender-rig".
+role, rig_class, local_ip, remote_ip = the tailnet address, base fields).
 """
 from __future__ import annotations
 
@@ -337,8 +336,6 @@ def run_view(col, rec: dict) -> dict:
             out["accepted"] = False if status == "failure" else None
         elif f:
             out["accepted"] = f.get("accepted")
-        elif cls == "opkg" and _mender_skipped(rec):
-            out["accepted"] = "not-a-mender-rig"
         else:
             out["accepted"] = _accepted_from_mender(rec.get("rig") or "")
         if f.get("note"):
@@ -447,20 +444,9 @@ def _write_tags(m, dev_id: str, tags: dict) -> bool:
     return False
 
 
-def _mender_skipped(rec: dict, skips=None) -> bool:
-    """True when this provision skipped the Mender client by design (colony before 4bca3ec: opkg rigs had none).
-    Since 4bca3ec opkg rigs get the Arago client and go through the same key-bound accept as Debian rigs."""
-    skips = skips if skips is not None else (rec.get("skipped_by_design") or [])
-    return any("mender" in str(x).lower() for x in skips)
-
-
 def _after_provision(col, rec: dict, f: dict) -> None:
     rig = rec.get("rig") or ""
-    cls, skips = _rig_class(col, rec)
-    if cls == "opkg" and _mender_skipped(rec, skips):
-        f["accepted"] = "not-a-mender-rig"
-        f["note"] = "opkg rig: base plane only, no Mender client (nothing to accept)"
-        return
+    cls, _skips = _rig_class(col, rec)
     m = _mender()
     key = runlog.pubkey_field(rec.get("mender_pubkey")) or runlog.mender_pubkey(_log(col, rec))
     ok, dev_id, why = auto_accept(m, rig, key)
@@ -939,7 +925,7 @@ def _last_run(runs: list) -> dict | None:
 def fleet(response: Response, com: bool = True) -> list:
     """Every device in ONE list: each Mender device (any auth status) once, merged with its colony runs by
     the ONE identity (device_id == rig name, or the name tag), and every colony rig with no Mender device
-    (an opkg rig like the SK: source "colony", auth_status null). com = the live com state (mTLS /
+    (a rig whose client has not checked in: source "colony", auth_status null). com = the live com state (mTLS /
     plaintext / down), cached COM_TTL s; com=false skips it."""
     s = settings()
     errors: dict[str, str] = {}

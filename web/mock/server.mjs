@@ -12,7 +12,6 @@
 //   user "wrong"        -> 422 auth          address "192.0.2.250" or "*unreach*" -> 422 unreachable
 //   address "192.0.2.66" -> 422 host-key-changed   user "nosudo" -> 422 no-sudo
 //   name containing "fail" -> the run FAILS at "network : join the tailnet"
-//   name starting "sk"     -> an opkg rig (no Mender: named skips, accepted "not-a-mender-rig")
 //   a second POST for a rig with a pending/running run -> 409 {detail, run_id}
 //   POST /__mock/reset restores the seed state.
 // App rollouts (spec hil-app-ota G2/G3), env MOCK_ROLLOUT_SECONDS (default 12) = one rollout:
@@ -38,13 +37,13 @@ const PROVISION = [
   ['Gathering Facts', 'ok'],
   ['base : hold kernel and bootloader packages', 'ok'],
   ['base : kernel version is the pinned one', 'ok'],
-  ['base : extlinux.conf hash unchanged', 'ok', 'deb'],
+  ['base : extlinux.conf hash unchanged', 'ok'],
   ['network : install tailscale', 'changed'],
   ['network : join the tailnet', 'changed'],
   ['pki : create the device key and CSR', 'changed'],
   ['pki : sign the device certificate (CN = name)', 'changed'],
-  ['mender : install the mender client', 'ok', 'deb'],
-  ['mender : set identity device_id = name', 'changed', 'deb'],
+  ['mender : install the mender client', 'ok'],
+  ['mender : set identity device_id = name', 'changed'],
   ['runtime : install theia-runtime', 'changed'],
   ['com : enable the mTLS listener', 'changed'],
   ['com : restart the supervisor', 'changed'],
@@ -66,12 +65,9 @@ const FAIL_MSG = 'tailscale up: timed out after 60 s waiting for the coordinatio
 let state
 let seq = 0
 const newId = () => `run-${String(++seq).padStart(4, '0')}-${Math.random().toString(16).slice(2, 8)}`
-const isOpkg = (name) => name.startsWith('sk')
 
 function makeRun(rig, kind, opts = {}) {
-  const opkg = isOpkg(rig)
-  const tasks = (kind === 'provision' ? PROVISION : DEPLOY).map(([name, result, only]) => ({
-    name, result: only === 'deb' && opkg ? 'skipped' : result }))
+  const tasks = (kind === 'provision' ? PROVISION : DEPLOY).map(([name, result]) => ({ name, result }))
   const fail = rig.includes('fail') && kind === 'provision'
   const cut = fail ? tasks.findIndex((t) => t.name === FAIL_AT) : -1
   return { run_id: newId(), rig, kind, created: opts.created ?? Date.now(), tasks, cut,
@@ -94,7 +90,6 @@ function view(run) {
     done = run.cut + 1
   } else if (done >= n) status = 'success'
   const final = status === 'success' || status === 'failure'
-  const opkg = isOpkg(run.rig)
   const out = {
     run_id: run.run_id, rig: run.rig, kind: run.kind, status,
     started: new Date(run.created).toISOString(),
@@ -102,15 +97,14 @@ function view(run) {
     step: { index: Math.min(done + 1, n), total_estimate: n,
             name: final ? null : (status === 'pending' ? 'preflight ok, waiting for colony' : run.tasks[done]?.name) },
     tasks, error,
-    vpn_ip: null, pki: null, rig_class: opkg ? 'opkg' : 'deb', skipped_by_design: [],
+    vpn_ip: null, pki: null, rig_class: 'debian', skipped_by_design: [],
   }
   if (status === 'success') {
     const r = state.rigs[run.rig]
     out.vpn_ip = r?.vpn_ip || '100.64.0.99'
     if (run.kind === 'provision') {
       out.pki = { serial: '4f3a9c21e07d', not_after: new Date(run.created + 365 * 86400e3).toISOString() }
-      out.accepted = opkg ? 'not-a-mender-rig' : true
-      out.skipped_by_design = opkg ? run.tasks.filter((x) => x.result === 'skipped').map((x) => x.name) : []
+      out.accepted = true
     }
   }
   return out
@@ -275,12 +269,11 @@ const activeOf = (rig) => runsOf(rig).find((r) => ['pending', 'running'].include
 function fleetRow(r) {
   const runs = runsOf(r.name)
   const last = runs[0] ? view(runs[0]) : null
-  const opkg = isOpkg(r.name)
   // a rig being provisioned: its outcome lands in the row once the run ends
   if (last && last.kind === 'provision' && last.status === 'success' && !r._applied) {
     Object.assign(r, { vpn_ip: last.vpn_ip, base_version: r.base_version || '0.3.0',
-      com: { state: opkg ? 'plaintext' : 'mtls', detail: opkg ? 'the rig serves plaintext gRPC' : 'ListMachines over mTLS' } })
-    if (!opkg) Object.assign(r, { mender_id: `mock-${r.name}`, auth_status: 'accepted' })
+      com: { state: 'mtls', detail: 'ListMachines over mTLS' } })
+    Object.assign(r, { mender_id: `mock-${r.name}`, auth_status: 'accepted' })
     r._applied = true
   }
   if (last && last.kind === 'deploy' && last.status === 'success' && r._deployed !== runs[0].run_id) {
@@ -289,7 +282,7 @@ function fleetRow(r) {
   }
   return {
     name: r.name, source: r.mender_id ? 'mender+colony' : 'colony', mender_id: r.mender_id,
-    auth_status: r.auth_status, rig_class: opkg ? 'opkg' : 'deb', role: r.role, address: r.address,
+    auth_status: r.auth_status, rig_class: 'debian', role: r.role, address: r.address,
     vpn_ip: r.vpn_ip, base_version: r.base_version,
     last_run: last ? { run_id: last.run_id, kind: last.kind, status: last.status, finished: last.finished } : null,
     com: r.com, artifact: r.artifact, vehicle: r.vehicle || null, replaced: false,

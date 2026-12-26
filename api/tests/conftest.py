@@ -31,10 +31,10 @@ PLAY [provision] ***************************************************************
 TASK [Gathering Facts] *********************************************************
 ok: [{rig}]
 
-TASK [Include rig classification (debian | opkg)] *****************************
+TASK [Include rig classification (debian; any other is refused)] **************
 included: /colony/ansible/tasks/rig-class.yml for {rig}
 
-TASK [Detect apt / opkg on the rig] ********************************************
+TASK [Detect apt on the rig] ***************************************************
 changed: [{rig}]
 
 TASK [Set rig_class] ***********************************************************
@@ -264,10 +264,7 @@ class FakeColony:
         rows = [dict(d) for d in _load("deployments.json")["deployments"] if d.get("authority") == "base"]
         for r in rows:
             r.pop("authority", None)
-        logs = {r["id"]: provision_log(r["rig"], r.get("vpn_ip") or "100.64.0.1",
-                                       "opkg" if r["rig"] == "sk-tda4vm" else "debian",
-                                       "apt os_packages + etcd-server, Mender client" if r["rig"] == "sk-tda4vm"
-                                       else "nothing")
+        logs = {r["id"]: provision_log(r["rig"], r.get("vpn_ip") or "100.64.0.1", "debian", "nothing")
                 for r in rows if r.get("kind") == "provision"}
         return cls(rows, logs)
 

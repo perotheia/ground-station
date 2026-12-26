@@ -327,9 +327,8 @@ date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no en
 - **OTA**: build a `theia-swp` artifact, have it signed with the fleet's release key for a person with the role
   release, upload, deploy (`THEIA_PERSON=<name> tools/swp-publish.sh`; the commands are in
   `docs/two-plane-ota-ops.md`). The release key is in the vault; the tool never sees it.
-- Rig classes: Debian rigs get everything; opkg rigs (TI Arago) get the Mender client too, from a pinned
-  cross-built tarball in the S3 runtime plane (colony `docs/mender-opkg.md`); what they skip (the apt OS packages,
-  the etcd package) is reported as named skips.
+- Rigs: colony provisions Debian rigs (and their base tools: apt, etcd, the Mender client). Any other rig is
+  refused before anything is laid on it; opkg (TI Arago) was dropped on 26 December 2026.
 
 ## Remove
 ```sh

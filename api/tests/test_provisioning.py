@@ -40,7 +40,7 @@ def test_fleet_one_list(wire, com_calls):
     sk = next(x for x in rows if x["name"] == "sk-tda4vm")
     assert sk["source"] == "colony"
     assert sk["mender_id"] is None and sk["auth_status"] is None
-    assert sk["rig_class"] == "opkg"                  # from the provision log (an older colony-api)
+    assert sk["rig_class"] == "debian"                # from the provision log (an older colony-api)
     assert sk["vpn_ip"] == "100.64.0.20" and sk["role"] == "master"
     assert sk["base_version"] == "0.3.0-trixie-arm64"
     assert sk["last_run"]["kind"] == "provision"
@@ -55,10 +55,10 @@ def test_fleet_one_list(wire, com_calls):
 
 def test_fleet_rig_class_from_new_colony_field(wire, colony):
     sk = next(d for d in colony.journal.values() if d["rig"] == "sk-tda4vm")
-    sk["rig_class"] = "opkg"
-    colony.logs.pop(sk["id"])                         # the field alone is enough
+    sk["rig_class"] = "debian"
+    colony.logs.pop(sk["id"])                         # the field alone is enough: without it and the log, None
     rows = wire().get("/api/fleet?com=false", headers=KEY).json()
-    assert next(x for x in rows if x["name"] == "sk-tda4vm")["rig_class"] == "opkg"
+    assert next(x for x in rows if x["name"] == "sk-tda4vm")["rig_class"] == "debian"
 
 
 def test_fleet_survives_a_mender_outage(wire, mender, monkeypatch):
@@ -388,30 +388,6 @@ def test_mender_pubkey_field_as_colony_sends_it(wire, colony, mender):
     assert _final(c, run_id)["accepted"] is True and mender.accepted == [(pend["id"], _set(pend))]
 
 
-def test_opkg_rig_with_mender_is_accepted_by_key(wire, colony, mender):
-    """colony >= 4bca3ec installs the Arago Mender client on opkg rigs: the SK goes through the key-bound accept."""
-    key = new_pubkey()
-    c = wire()
-    run_id = _add(c, name="sk-m", user="root").json()["run_id"]
-    pend = mender.add_pending("sk-m", pubkey=key)
-    colony.finish(run_id, log=provision_log("sk-m", cls="opkg", skips="os-packages (apt), etcd (apt package)"),
-                  rig_class="opkg", skipped_by_design=["os-packages (apt)", "etcd (apt package)"], mender_pubkey=key)
-    assert _final(c, run_id)["accepted"] is True and mender.accepted == [(pend["id"], _set(pend))]
-
-
-def test_opkg_rig_is_not_accepted(wire, colony, mender):
-    c = wire()
-    run_id = _add(c, name="sk-new", user="root").json()["run_id"]
-    mender.add_pending("sk-new")                       # even if a set with that identity shows up
-    colony.finish(run_id, log=provision_log("sk-new", cls="opkg", skips="Mender client"), rig_class="opkg",
-                  skipped_by_design=["Mender client"])
-    run = wait_for(lambda: (lambda j: j if j["status"] != "running" else None)(
-        c.get(f"/api/runs/{run_id}", headers=KEY).json()))
-    assert run["status"] == "success" and run["accepted"] == "not-a-mender-rig"
-    assert run["rig_class"] == "opkg" and run["skipped_by_design"] == ["Mender client"]
-    assert mender.accepted == []
-
-
 def test_no_pending_set_in_time_is_accepted_false(wire, colony, mender):
     c = wire()
     run_id = _add(c, name="quiet-rig").json()["run_id"]
@@ -465,7 +441,7 @@ def test_runs_survive_restart(wire, colony, mender):
     assert j["vpn_ip"] == AI64_VPN and j["pki"] == {"serial": "5f3a", "not_after": "2027-02-17T00:00:00Z"}
     assert j["rig_class"] == "debian" and j["skipped_by_design"] == []
     assert [t["name"] for t in j["tasks"]][:2] == ["Gathering Facts",
-                                                   "Include rig classification (debian | opkg)"]
+                                                   "Include rig classification (debian; any other is refused)"]
     assert j["accepted"] is True                       # read back from Mender (the AI-64 is accepted)
     assert j["error"] is None and j["started"] and j["finished"]
 
