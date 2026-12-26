@@ -6,6 +6,9 @@
     docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
     docker compose exec gs-vault vaultctl ca-key-id FLEET
     docker compose exec -T gs-vault vaultctl release-key FLEET > artifact-verify-key.pem     (the PUBLIC half)
+    docker compose run --rm --no-deps -v /security-vault-spare:/security-vault-spare gs-vault \
+        vaultctl spare-make FLEET        (once, with the spare's disk mounted; then the disk is put away)
+    docker compose exec -T gs-vault vaultctl release-key FLEET --spare > artifact-verify-key-spare.pem
     docker compose exec gs-vault vaultctl people FLEET
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --role operator [--role release] < their-key.pub
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
@@ -61,8 +64,15 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--role", action="append", default=[], choices=people.ROLES, required=True)
     pd = sub.add_parser("person-remove", help="take a person, or one of their keys, off the list")
     pd.add_argument("fleet"), pd.add_argument("name"), pd.add_argument("--key", default="", help="one key's fingerprint")
-    sub.add_parser("release-key", help="the PUBLIC half of the fleet's release key, as PEM: what a board checks "
-                                       "an update with").add_argument("fleet")
+    rk = sub.add_parser("release-key", help="the PUBLIC half of the fleet's release key, as PEM: what a board checks "
+                                            "an update with")
+    rk.add_argument("fleet")
+    rk.add_argument("--spare", action="store_true", help="the spare key's public half")
+    sp = sub.add_parser("spare-make", help="make the fleet's spare release key into the spare vault (another disk, "
+                                           "mounted for this run); prints its PUBLIC half")
+    sp.add_argument("fleet")
+    sp.add_argument("--emulated", action="store_true", help="the spare vault is on the vault's own disk: a station "
+                                                            "for trying things; the fleet is marked so")
     lg = sub.add_parser("log", help="the fleet's log, newest last")
     lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
     m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
@@ -108,7 +118,17 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{a.name!r}: " + ("that key obtains nothing any more." if a.key else "off the list.") +
                   " A certificate given before lasts until it ends (at most 7 days); to end it sooner, strike its serial.")
         elif a.cmd == "release-key":
-            sys.stdout.write(signer.release_public_key(a.fleet)["public_key_pem"])
+            k = signer.release_public_key(a.fleet)
+            if a.spare and not k["spare_public_key_pem"]:
+                raise Refused(f"the fleet {a.fleet!r} has no spare release key (vaultctl spare-make)", 404)
+            sys.stdout.write(k["spare_public_key_pem"] if a.spare else k["public_key_pem"])
+        elif a.cmd == "spare-make":
+            from . import spare                     # the one command that knows the spare vault
+            s = spare.make(a.fleet, a.emulated)
+            sys.stdout.write(s["public_key_pem"])
+            print(f"the spare release key of {a.fleet!r} is made in {s['place']} (key sha256 {s['key_sha256'][:16]}...)"
+                  + ("; the fleet is marked \"spare: emulated\"" if s["emulated"] else
+                     ". Unmount that disk now and put it away; the signer never needs it"), file=sys.stderr)
         elif a.cmd == "log":
             for r in store.log_lines(a.fleet, a.last):
                 print(json.dumps(r, sort_keys=True))

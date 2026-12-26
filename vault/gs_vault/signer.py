@@ -254,8 +254,16 @@ def release_public_key(fleet: str) -> dict:
         raise Refused(f"the fleet {fleet!r} has no release key", 404)
     pem = f.read_bytes()
     pub = serialization.load_pem_public_key(pem)
-    return {"fleet": fleet, "public_key_pem": pem.decode(), "key_sha256": certs.key_checksum(pub),
-            "algorithm": "rsa-pkcs1v15-sha256" if isinstance(pub, rsa.RSAPublicKey) else "ecdsa-p256-sha256"}
+    out = {"fleet": fleet, "public_key_pem": pem.decode(), "key_sha256": certs.key_checksum(pub),
+           "algorithm": "rsa-pkcs1v15-sha256" if isinstance(pub, rsa.RSAPublicKey) else "ecdsa-p256-sha256",
+           "spare": store.state(fleet).get("spare", "none"), "spare_public_key_pem": "", "spare_key_sha256": ""}
+    # The spare's PUBLIC half lies in the vault; its private half is in the spare vault, which the signer
+    # never opens (gs_vault/spare.py). Both public halves are what a board is given to trust.
+    s = f.with_name("spare.pub")
+    if s.exists():
+        out["spare_public_key_pem"] = s.read_text()
+        out["spare_key_sha256"] = certs.key_checksum(serialization.load_pem_public_key(s.read_bytes()))
+    return out
 
 
 def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) -> dict:
@@ -342,6 +350,10 @@ def issued(fleet: str, last: int = 500) -> list[dict]:
     return rows[-last:]
 
 
+SPARE_EMULATED = ("spare: emulated. The spare release key of FLEET lies on the same disk as the vault: it is lost "
+                  "together with the working key. Right for a station to try things on, not for a fleet")
+
+
 def fleet_state(fleet: str) -> dict:
     """What is shown of a fleet: public things only."""
     ca = certs.public_ca(fleet)
@@ -355,6 +367,8 @@ def fleet_state(fleet: str) -> dict:
            "notices": []}
     if out["keys_in_two_places"]:
         out["notices"].append(TWO_PLACES.replace("FLEET", fleet))
+    if out["spare"] == "emulated":
+        out["notices"].append(SPARE_EMULATED.replace("FLEET", fleet))
     if not out["people"]:
         out["notices"].append(NO_PEOPLE.replace("FLEET", fleet))
     if not out["ca_names_its_key"]:

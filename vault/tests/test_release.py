@@ -239,7 +239,8 @@ def test_the_routes_for_a_release(rita):
     assert r.status_code == 200 and verifies("a", m, r.json())
     key = http.get("/v1/release-key", params={"fleet": "a"}).json()
     assert key["public_key_pem"] == r.json()["public_key_pem"] and key["algorithm"] == "ecdsa-p256-sha256"
-    assert sorted(key) == ["algorithm", "fleet", "key_sha256", "public_key_pem"]
+    assert sorted(key) == ["algorithm", "fleet", "key_sha256", "public_key_pem", "spare", "spare_key_sha256",
+                           "spare_public_key_pem"] and (key["spare"], key["spare_public_key_pem"]) == ("none", "")
     text, sig = release_request(rita["rita"], "a", "rita", m)
     for bad in ("not base64 !", ""):
         r = http.post("/v1/release-signature", json={"text": text.decode(), "signature": sig, "manifest": bad},

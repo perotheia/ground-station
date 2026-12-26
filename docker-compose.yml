@@ -116,6 +116,8 @@ services:
   #   GS_VAULT_PATH    the vault on this host: /security-vault, made by root, 0700, owned by GS_VAULT_UID
   #   GS_WEB_TLS_PATH  where `vaultctl web-cert` writes the page's key and certificate, per fleet; gs-web reads it
   #   GS_VAULT_UID     the vault's user (a number; default 10501)
+  # The other vault of a fleet, with its second release key, is on another disk and is given to NO service: it
+  # is mounted by hand for the one run of `vaultctl spare-make` (docs/INSTALL-FLEET-HOST.md) and then put away.
   gs-vault:
     build:
       context: ./vault

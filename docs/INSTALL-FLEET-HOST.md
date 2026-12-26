@@ -112,6 +112,8 @@ dc exec -T gs-vault vaultctl person-add main <name> --role operator < <their-key
 dc exec gs-vault vaultctl people main                # names, roles, the keys' fingerprints
 #    a second key of the same person (a hardware key and its spare): ... person-add main <name> --another-key < spare.pub
 #    other roles: ... person-roles main <name> --role operator --role release;  gone: ... person-remove main <name>
+#    A person who is operator AND release can sign an update and roll it out alone; whether one person holds
+#    both is the fleet owner's choice when they list them. A person listed only as release signs at this host.
 #    A person taken off the list gets no new certificate, but the one they hold lasts up to 7 days. When
 #    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and a line with it in
 #    the fleet's list of struck certificates shuts the page to it at once.
@@ -123,18 +125,35 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 
 # 4. the release key: its private half is in the vault since `fleet-new` (or the move) and stays there; its
 #    PUBLIC half goes into the provisioning plane, where every rig takes it to check an update with
-cd ~/fleet/secrets/swp-signing && dc exec -T gs-vault vaultctl release-key main > artifact-verify-key.pem
-docker exec -i gs-api python -c "
+#    THE SPARE release key, once per fleet: a second key that can sign the fleet's updates, for the day the
+#    working key is lost or no longer trusted. It is made into the SPARE vault, /security-vault-spare, on
+#    ANOTHER DISK than the vault (a disk that is mounted for this one run and then put away, off this host).
+#    Only its public half comes back. No service of the station has that folder, and the signer never opens it.
+sudo mount <the spare's disk> /mnt/spare && sudo install -d -m 0700 -o 10501 -g 10501 /mnt/spare/security-vault-spare
+dc run --rm --no-deps -v /mnt/spare/security-vault-spare:/security-vault-spare gs-vault vaultctl spare-make main
+sudo umount /mnt/spare                               # and the disk goes where the host's disk cannot be lost with it
+#    The command REFUSES a spare vault on the vault's own disk (another partition or a volume of it too), and
+#    when it cannot tell the disks apart. On a station for trying things only, `spare-make main --emulated`
+#    makes it there all the same, and the fleet then says "spare: emulated" in `vaultctl fleets`, at every
+#    start of gs-api and with the release key's public halves. A spare is made once and never written over.
+publish() { docker exec -i gs-api python -c "
 import boto3, os, sys
 s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['MINIO_USER'],
                   aws_secret_access_key=os.environ['MINIO_PASSWORD'])
-s3.put_object(Bucket='theia-runtime', Key='provisioning/artifact-verify-key.pem', Body=sys.stdin.buffer.read())" \
-  < artifact-verify-key.pem
+s3.put_object(Bucket='theia-runtime', Key='provisioning/' + sys.argv[1], Body=sys.stdin.buffer.read())" "$1" < "$1"; }
+cd ~/fleet/secrets/swp-signing     # (public files only, since the move)
+dc exec -T gs-vault vaultctl release-key main         > artifact-verify-key.pem       && publish artifact-verify-key.pem
+dc exec -T gs-vault vaultctl release-key main --spare > artifact-verify-key-spare.pem && publish artifact-verify-key-spare.pem
+#    Both public halves are what a board is given to trust (`GET /api/pki/release-key` answers with both).
+#    That a board carries both and takes an update signed by the spare alone is the board's side (step 3).
 #    A RELEASE is signed for a person the fleet owner listed with the role release (step 3), who signs the
 #    update's checksum with their own SSH key; the tools carry the request to the signer:
 #      THEIA_PERSON=<name> THEIA_FLEET=main tools/swp-publish.sh <app>-<ver>-<abi>.mender    # build, sign, upload
 #      THEIA_PERSON=<name> THEIA_FLEET=main tools/release-sign.py <any unsigned update>.mender   # sign a given file as it is
 #    Nobody else obtains that signature: not the API key, not a service of the ground station, not this host.
+#    The log names the person, the update and the manifest's checksum. The update's NAME there is the person's
+#    own word in what they signed; what the signature binds is the checksum (the header with the name is a
+#    part of the manifest), so the line is as true as the person is.
 ```
 
 ## Checks

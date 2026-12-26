@@ -368,3 +368,27 @@ def test_the_publishing_tool_publishes_nothing_that_was_not_signed_for_a_person(
     r = _publish(station, out, "--unsigned", str(w / "unsigned.mender"), THEIA_PERSON="")
     assert r.returncode == 0 and "UNSIGNED" in r.stdout
     assert "manifest.sig" not in [n for n, _ in _parts(out / f"{NAME}.unsigned.mender")]
+
+
+def test_the_station_gives_both_public_halves_of_the_release_key(station, monkeypatch):
+    """Step 2, line 15: the working key's and the spare's public halves are what a board is given to trust."""
+    import urllib.request
+    from gs_vault import spare
+
+    def get() -> dict:
+        req = urllib.request.Request(station["url"] + "/api/pki/release-key?fleet=main",
+                                     headers={"X-GS-Key": os.environ["GS_API_KEY"]})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.load(r)
+    before = get()
+    assert before["spare"] == "none" and before["spare_public_key_pem"] == ""
+    place = station["tmp"] / "security-vault-spare"
+    place.mkdir(mode=0o700)
+    monkeypatch.setenv("GS_VAULT_SPARE_DIR", str(place))
+    made = spare.make("main", emulated=True)            # (one temporary folder: the same disk, and said so)
+    both = get()
+    assert both["public_key_pem"] == before["public_key_pem"] == (station["vault"] / "main/release/release.pub").read_text()
+    assert both["spare_public_key_pem"] == made["public_key_pem"] == (place / "main" / "release-spare.pub").read_text()
+    assert both["spare"] == "emulated" and "PRIVATE" not in json.dumps(both)
+    from gs_api import vault_client
+    assert [n for n in vault_client.notices() if n.startswith("fleet main: spare: emulated")]
