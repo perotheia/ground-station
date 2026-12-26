@@ -291,6 +291,11 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
         artifact, want = f.get("artifact"), f.get("manifest_sha256")
         if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact):
             raise Refused("artifact: the update's name, in the signed text", 422)
+        if not people.may_sign(person, artifact):
+            pats = person.get("names") or []
+            raise Refused(f"the build tool {person['name']!r} may sign only updates named "
+                          + (" or ".join(repr(x) for x in pats) if pats else "by patterns listed with it, and it has "
+                             "none (vaultctl tool-names)") + f"; {artifact!r} is not one")
         a_manifest(manifest)
         import hashlib
         if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
@@ -646,21 +651,37 @@ def person_roles(fleet: str, name: str, roles) -> dict:
     return p
 
 
-def tool_add(fleet: str, name: str, key_line: str) -> dict:
+def tool_add(fleet: str, name: str, key_line: str, names=None) -> dict:
     """A build tool's release identity (Security-Model A4): in a development fleet only."""
     what = "a build tool is listed"
     try:
         if fleet_kind(fleet) != "development":
             raise Refused(f"a build tool may hold the role release in a development fleet only; {fleet!r} is "
                           f"{fleet_kind(fleet) or 'of no kind (production rules)'}")
-        p = people.add(fleet, name, ["release"], key_line, tool=True)
+        p = people.add(fleet, name, ["release"], key_line, tool=True, names=names)
     except Refused as e:
         try:
             store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
         except Refused:
             pass
         raise
-    store.log(fleet, what, AT_THE_HOST, True, tool=name, roles=p["roles"], ssh_key=p["keys"][-1]["fingerprint"])
+    store.log(fleet, what, AT_THE_HOST, True, tool=name, roles=p["roles"], names=p["names"],
+              ssh_key=p["keys"][-1]["fingerprint"])
+    return p
+
+
+def tool_names(fleet: str, name: str, names) -> dict:
+    """The update names a build tool may sign, set anew (a tool listed before patterns has none and signs nothing)."""
+    what = "a build tool's update names"
+    try:
+        p = people.set_names(fleet, name, names)
+    except Refused as e:
+        try:
+            store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
+        except Refused:
+            pass
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, tool=name, names=p["names"])
     return p
 
 

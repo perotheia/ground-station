@@ -822,9 +822,9 @@ def releasers(door, tmp_path_factory):
     rel, rel_pub = ssh_key(d / "rel")
     list_person("ours", "rel", rel_pub, roles=("release",))
     tool, tool_pub = ssh_key(d / "builder")
-    signer.tool_add("another-fleet", "builder", tool_pub)
+    signer.tool_add("another-fleet", "builder", tool_pub, ["app-*"])
     sneak, sneak_pub = ssh_key(d / "sneak")
-    people.add("ours", "sneak", ["release"], sneak_pub, tool=True)
+    people.add("ours", "sneak", ["release"], sneak_pub, tool=True, names=["app-*"])
     return {"rel": rel, "tool": tool, "sneak": sneak}
 
 

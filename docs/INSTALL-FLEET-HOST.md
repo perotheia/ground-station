@@ -128,7 +128,11 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    BUILD TOOL, a development fleet only (Security-Model A4): a machine that builds the fleet's images may have
 #    its builds signed without a person. Its owner makes an SSH key on that machine (ssh-keygen -t ed25519, the
 #    private file 0600, in no repository and no log) and sends you the .pub file; you list it:
-dc exec -T gs-vault vaultctl tool-add main <tool-name> --role release < <the-tool's-key>.pub
+dc exec -T gs-vault vaultctl tool-add main <tool-name> --role release --names 'vm1-20[0-9]*' < <the-tool's-key>.pub
+#    --names, once or more: the update names the tool may sign, as globs (* ? [0-9]), each with three characters
+#    at least that are no wildcard. The signer refuses any other name from that tool (a person signs any name).
+#    Set them anew: ... vaultctl tool-names main <tool-name> --names '...' [--names '...']. A tool listed before
+#    names existed signs nothing until it has them.
 #    The tool then signs as a person does, from its own machine at the page's open place (tools/release-sign.py
 #    with GS_API=https://<the page>, THEIA_GS_CA=<the fleet's ca.crt>, THEIA_FLEET, THEIA_PERSON=<tool-name>,
 #    THEIA_SSH_KEY=<its key>), and the log says "release tool <tool-name>". It holds the role release and

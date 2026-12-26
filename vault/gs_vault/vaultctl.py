@@ -20,7 +20,9 @@
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
     docker compose exec gs-vault vaultctl person-roles FLEET NAME --role operator [--role ...]
     docker compose exec gs-vault vaultctl person-remove FLEET NAME [--key SHA256:...]
-    docker compose exec -T gs-vault vaultctl tool-add FLEET NAME --role release < the-tool's-key.pub   (development only)
+    docker compose exec -T gs-vault vaultctl tool-add FLEET NAME --role release --names 'ivx-*' < the-tool's-key.pub
+                                                                          (development only; --names once or more)
+    docker compose exec gs-vault vaultctl tool-names FLEET NAME --names 'ivx-*' [--names ...]
     docker compose exec gs-vault vaultctl tool-remove FLEET NAME
     docker compose exec gs-vault vaultctl log FLEET
 
@@ -101,6 +103,11 @@ def main(argv: list[str] | None = None) -> int:
     ta.add_argument("fleet"), ta.add_argument("name")
     ta.add_argument("--role", action="append", required=True, choices=["release"],
                     help="release: the one role a tool may hold (said, so that nobody lists a tool by mistake)")
+    ta.add_argument("--names", action="append", required=True, metavar="PATTERN",
+                    help="an update name the tool may sign, as a glob ('ivx-*'); once or more")
+    tn = sub.add_parser("tool-names", help="set anew the update names a build tool may sign")
+    tn.add_argument("fleet"), tn.add_argument("name")
+    tn.add_argument("--names", action="append", required=True, metavar="PATTERN")
     td = sub.add_parser("tool-remove", help="take a build tool off the list: its key signs nothing from then on")
     td.add_argument("fleet"), td.add_argument("name")
     pd = sub.add_parser("person-remove", help="take a person, or one of their keys, off the list")
@@ -171,7 +178,8 @@ def main(argv: list[str] | None = None) -> int:
             for p in people.everyone(a.fleet):
                 print(json.dumps({"name": p["name"], "roles": p["roles"], "added": p["added"],
                                   "keys": [k["fingerprint"] for k in p["keys"]],
-                                  **({"tool": True} if people.is_tool(p) else {})}, sort_keys=True))
+                                  **({"tool": True, "names": p.get("names") or []} if people.is_tool(p) else {})},
+                                 sort_keys=True))
         elif a.cmd == "person-add":
             p = signer.person_add(a.fleet, a.name, a.role, sys.stdin.read(), a.another_key)
             print(f"{p['name']!r} is listed for the fleet {a.fleet!r}: roles {', '.join(p['roles'])}; "
@@ -180,10 +188,13 @@ def main(argv: list[str] | None = None) -> int:
             p = signer.person_roles(a.fleet, a.name, a.role)
             print(f"{p['name']!r}: roles {', '.join(p['roles'])}. A certificate given before keeps its role until it ends.")
         elif a.cmd == "tool-add":
-            p = signer.tool_add(a.fleet, a.name, sys.stdin.read())
-            print(f"the build tool {p['name']!r} may sign releases of the development fleet {a.fleet!r}, with the key "
-                  f"{p['keys'][0]['fingerprint']}. Whoever holds that key's machine can have a release signed "
-                  "here (Security-Model U2); tool-remove ends it.")
+            p = signer.tool_add(a.fleet, a.name, sys.stdin.read(), a.names)
+            print(f"the build tool {p['name']!r} may sign releases of the development fleet {a.fleet!r} named "
+                  f"{' or '.join(p['names'])}, with the key {p['keys'][0]['fingerprint']}. Whoever holds that key's "
+                  "machine can have such a release signed here (Security-Model U2); tool-remove ends it.")
+        elif a.cmd == "tool-names":
+            p = signer.tool_names(a.fleet, a.name, a.names)
+            print(f"the build tool {p['name']!r} may sign updates named {' or '.join(p['names'])}, and no other.")
         elif a.cmd == "tool-remove":
             signer.tool_remove(a.fleet, a.name)
             print(f"the build tool {a.name!r} is off the list: its key signs nothing from now on.")

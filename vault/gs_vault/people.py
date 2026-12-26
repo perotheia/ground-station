@@ -6,7 +6,8 @@ service) and the person's own public SSH keys. Only the fleet owner's command at
 
 A build tool's release identity (Security-Model A4, 0.9) is an entry of the same list with `"tool": true`: the
 role release and nothing else, and only in a fleet of the kind development (vaultctl tool-add, tool-remove;
-the signer checks the kind again at each release). It proves a release as a person does, with its SSH key.
+the signer checks the kind again at each release). It proves a release as a person does, with its SSH key, and
+only for update names that match one of the patterns listed with it (`"names"`, globs; vaultctl tool-names).
 
 A person proves a request with `ssh-keygen -Y sign -n theia-vault-<purpose>` (an agent or a hardware key
 works); the signer checks it with `ssh-keygen -Y verify` against the keys listed for that name.
@@ -139,13 +140,39 @@ def _write(fleet: str, person: dict) -> None:
 
 
 TOOL_ROLES = ["release"]
+MAX_NAMES = 8
+_NAME_PATTERN = re.compile(r"(?:[A-Za-z0-9._+*?-]|\[[A-Za-z0-9-]{1,20}\])+")    # globs: * ? and [a-z0-9]
+
+
+def name_patterns(names) -> list[str]:
+    """The update names a build tool may sign, as globs (*, ? and a range such as [0-9]). Each keeps at least three
+    characters that are not a wildcard, so that '*' or '??*' cannot stand for everything."""
+    names = sorted(set(names or ()))
+    if not names or len(names) > MAX_NAMES:
+        raise Refused(f"names: one to {MAX_NAMES} patterns of the update names the tool may sign, as 'ivx-*'", 422)
+    for n in names:
+        if not isinstance(n, str) or len(n) > 100 or not _NAME_PATTERN.fullmatch(n):
+            raise Refused(f"names: {n!r} is no pattern of an update's name (letters, digits, . _ + - and * ? [0-9])", 422)
+        if len(re.sub(r"\[[^]]*\]|[*?]", "", n)) < 3:
+            raise Refused(f"names: {n!r} would match nearly every name: keep three characters that are no wildcard", 422)
+    return names
+
+
+def may_sign(person: dict | None, artifact: str) -> bool:
+    """Whether a build tool may sign an update of this name. A person may sign any name; a tool listed without
+    patterns signs nothing."""
+    import fnmatch
+    if not is_tool(person):
+        return True
+    return any(fnmatch.fnmatchcase(artifact, p) for p in person.get("names") or ())
 
 
 def is_tool(person: dict | None) -> bool:
     return bool(person and person.get("tool"))
 
 
-def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = False, tool: bool = False) -> dict:
+def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = False, tool: bool = False,
+        names=None) -> dict:
     """A new person with their first key; or, with `another_key`, a further key of a person who is listed
     (a hardware key and its spare), which changes nothing else of theirs. With `tool`, a build tool's release
     identity: the role release only (the caller has checked the fleet's kind)."""
@@ -167,6 +194,9 @@ def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = Fals
     entry = {"key": key, "fingerprint": fingerprint(key), "added": store.now().isoformat()}
     if tool and (another_key or sorted(set(roles or ())) != TOOL_ROLES):
         raise Refused("a build tool holds the role release and nothing else, with one key", 422)
+    patterns = name_patterns(names) if tool else None
+    if names and not tool:
+        raise Refused("names: only a build tool is limited to update names; a person signs what they approve", 422)
     if another_key:
         if person is None:
             raise Refused(f"{name!r} is not listed: a further key is for a person who is", 404)
@@ -184,6 +214,7 @@ def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = Fals
         person = {"name": name, "roles": _roles(roles), "keys": [entry], "added": entry["added"]}
         if tool:
             person["tool"] = True
+            person["names"] = patterns
     _write(fleet, person)
     return person
 
@@ -195,6 +226,17 @@ def set_roles(fleet: str, name: str, roles) -> dict:
     if is_tool(person):
         raise Refused(f"{name!r} is a build tool: it holds the role release and nothing else")
     person["roles"] = _roles(roles)
+    _write(fleet, person)
+    return person
+
+
+def set_names(fleet: str, name: str, names) -> dict:
+    person = get(fleet, name)
+    if person is None:
+        raise Refused(f"{name!r} is not listed", 404)
+    if not is_tool(person):
+        raise Refused(f"{name!r} is a person: only a build tool is limited to update names", 422)
+    person["names"] = name_patterns(names)
     _write(fleet, person)
     return person
 
