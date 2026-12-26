@@ -1,0 +1,429 @@
+"""What the signer gives, and to whom (security model, section 3: the table and rules A1 to A9).
+
+A request that asks for a signature proves itself: a small JSON text with `purpose`, `fleet`, `time`, `nonce`
+and the purpose's own fields, and a signature over exactly that text by the caller's own key. Who carried it
+here (the API, the page, a tool) is not asked and not believed. The fleet owner's deeds are the functions that
+vaultctl calls at the host; no route reaches them.
+"""
+from __future__ import annotations
+
+import base64
+import binascii
+import datetime as dt
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+
+from . import certs, store
+from .store import AT_THE_HOST, Refused
+
+FRESH_S = 300          # a signed request is taken for five minutes
+AHEAD_S = 60           # and from a clock that is up to a minute ahead
+SERVICE_DAYS = 90      # a service's or a station's own certificate
+NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
+HOST_ROLES = ("gs", "station")
+OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
+OLD_RELEASE_KEY, OLD_RELEASE_PUB = "artifact-signing-key.pem", "artifact-verify-key.pem"
+MOVED_NOTE = "MOVED-TO-THE-SECURITY-VAULT.txt"
+TWO_PLACES = "this fleet's keys are in two places: finish the move (vaultctl move-in FLEET --finish)"
+
+
+# ---- a request that proves itself ----------------------------------------------------------------------
+
+def signed_text(text: bytes, purpose: str, fleet: str, fresh_s: int = FRESH_S) -> dict:
+    """The fields of a signed text, after the checks that need no key: it is for this purpose and this
+    fleet, and it is fresh. The nonce is taken by store.once() when the signature has been checked."""
+    try:
+        f = json.loads(text.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise Refused("the signed text is not JSON", 422) from None
+    if not isinstance(f, dict):
+        raise Refused("the signed text is not a JSON object", 422)
+    if f.get("purpose") != purpose:
+        raise Refused(f"this request was signed for another purpose, not for {purpose!r}")
+    if f.get("fleet") != fleet:
+        raise Refused("this request was signed for another fleet")
+    t, nonce = f.get("time"), f.get("nonce")
+    if not isinstance(t, int) or isinstance(t, bool):
+        raise Refused("time: seconds since 1970, a whole number", 422)
+    if not isinstance(nonce, str) or not NONCE_RE.match(nonce):
+        raise Refused("nonce: 16 to 64 letters, digits, - or _", 422)
+    now = time.time()
+    if t > now + AHEAD_S or t < now - fresh_s:
+        raise Refused(f"this request is not fresh (it is taken for {fresh_s} s after its time)")
+    return f
+
+
+def _b64(s: str, what: str) -> bytes:
+    try:
+        return base64.b64decode(s, validate=True)
+    except (binascii.Error, ValueError, TypeError):
+        raise Refused(f"{what}: not base64", 422) from None
+
+
+def struck(fleet: str) -> set[str]:
+    """Serials of certificates that the fleet owner struck (one hex number a line)."""
+    f = store.fleet_dir(fleet) / "register" / "struck"
+    return {x.split()[0].lower() for x in f.read_text().splitlines() if x.strip()} if f.exists() else set()
+
+
+def check_certificate(fleet: str, cert_pem: str) -> tuple[x509.Certificate, dict]:
+    """Whose certificate this is: one that THIS fleet's CA signed, in its time, not struck. The fleet of a
+    certificate is the CA that signed it, shown by the signature; nothing written in it is believed for that."""
+    try:
+        cert = x509.load_pem_x509_certificate(cert_pem.encode())
+    except Exception:  # noqa: BLE001
+        raise Refused("not a PEM certificate", 422) from None
+    if not certs.signed_by(cert, certs.public_ca(fleet)):
+        raise Refused(f"not a certificate of the fleet {fleet!r}")
+    now = store.now()
+    if not cert.not_valid_before_utc <= now <= cert.not_valid_after_utc:
+        raise Refused("the certificate is not in its time")
+    if certs.serial_hex(cert) in struck(fleet):
+        raise Refused("the certificate is struck")
+    role, name = certs.role_of(cert)
+    if not role or not name:
+        raise Refused("the certificate names no role")
+    return cert, {"fleet": fleet, "name": name, "role": role, "serial": certs.serial_hex(cert)}
+
+
+def check(fleet: str, cert_pem: str) -> dict:
+    """For the page, at every call it lets through: fleet, name and role of the caller's certificate."""
+    return check_certificate(fleet, cert_pem)[1]
+
+
+def _proved_by_certificate(fleet: str, purpose: str, text: bytes, signature_b64: str, cert_pem: str,
+                           fresh_s: int = FRESH_S) -> tuple[x509.Certificate, dict, dict]:
+    cert, who = check_certificate(fleet, cert_pem)
+    fields = signed_text(text, purpose, fleet, fresh_s)
+    if not certs.verify_signature(cert.public_key(), _b64(signature_b64, "signature"), text):
+        raise Refused("the signature is not this certificate's over this text")
+    store.once(fleet, fields["nonce"], fresh_s + AHEAD_S)
+    return cert, who, fields
+
+
+def _logged(what: str):
+    """Every signature given leaves a line, and every refusal one with its reason (when the fleet exists)."""
+    def wrap(fn):
+        def run(fleet: str, *a, **kw):
+            try:
+                return fn(fleet, *a, **kw)
+            except Refused as e:
+                try:
+                    store.log(fleet, what, kw.get("_for", "unknown"), False, e.reason)
+                except Refused:
+                    pass                       # no such fleet: there is no log to write to
+                raise
+        run.__name__, run.__doc__ = fn.__name__, fn.__doc__
+        return run
+    return wrap
+
+
+# ---- what a caller may receive -------------------------------------------------------------------------
+
+@_logged("renew a service's or a station's own certificate")
+def renew(fleet: str, text: bytes, signature_b64: str, cert_pem: str, **_kw) -> dict:
+    """A service of the ground station (`gs`) or a station (`station`) gets its own certificate again for a
+    request signed with its current one: same name, same role, not struck. The first is the fleet owner's."""
+    cert, who, f = _proved_by_certificate(fleet, "renew", text, signature_b64, cert_pem)
+    if who["role"] not in HOST_ROLES:
+        raise Refused(f"a renewal is for a service's or a station's certificate, not for the role {who['role']!r}")
+    eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
+    if x509.oid.ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
+        raise Refused("a door's certificate is made at the host (vaultctl web-cert), not renewed by a request")
+    csr = f.get("csr_pem")
+    if not isinstance(csr, str):
+        raise Refused("csr_pem: the certificate request, in the signed text", 422)
+    out = certs.issue(fleet, who["name"], who["role"], csr, days=SERVICE_DAYS)
+    store.log(fleet, "renew a service's or a station's own certificate", f"{who['role']} {who['name']}", True,
+              serial=out["serial"], former=who["serial"], not_after=out["not_after"])
+    return out
+
+
+@_logged("a certificate on the API's word (until sec/G4 and sec/G4a)")
+def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", caller: str = "", **_kw) -> dict:
+    """STEP 1's RULE, KEPT UNTIL THE NEXT TWO BRANCHES: the API asks for a unit's or a person's certificate and
+    the signer believes its word about the door and the caller. sec/G4 takes the person's away (a person
+    proves their listed key), sec/G4a the board's (a station's signed run); then this function is gone."""
+    if door:
+        if role != "operator" or not caller or name != caller:
+            raise Refused("through the page a person gets only their own certificate again (role operator, the "
+                          "name of the certificate shown); a new person's and every board's certificate are "
+                          "made at the ground station's host")
+    if role in HOST_ROLES:
+        raise Refused(f"the role {role!r} is made at the host only, not by a request")
+    if role not in ("rig", "operator"):
+        raise Refused("role must be one of ('rig', 'operator')", 422)
+    if certs.reserved_name(name):
+        raise Refused("device_id: a reserved name of the fleet, made at the host only")
+    days = int(os.environ.get("GS_PKI_DAYS", "90"))
+    if role == "operator":
+        days = min(days, int(os.environ.get("GS_PKI_OPERATOR_DAYS", "30")))
+    out = certs.issue(fleet, name, role, csr_pem, days=days)
+    store.log(fleet, "a certificate on the API's word (until sec/G4 and sec/G4a)",
+              f"{role} {name}" + (f", by the page as {caller}" if door else ", at the host's door"), True,
+              serial=out["serial"], not_after=out["not_after"])
+    return out
+
+
+def issued(fleet: str, last: int = 500) -> list[dict]:
+    """The certificates this fleet's CA gave, newest last (from the log)."""
+    return [r for r in store.log_lines(fleet, 100000) if r.get("result") == "given" and r.get("serial")][-last:]
+
+
+def fleet_state(fleet: str) -> dict:
+    """What is shown of a fleet: public things only."""
+    ca = certs.public_ca(fleet)
+    s = store.state(fleet)
+    rel = store.fleet_dir(fleet) / "release" / "release.pub"
+    out = {"fleet": fleet, "default": store.default_fleet() == fleet, "ca_name": certs.ca_common_name(ca),
+           "ca_not_after": ca.not_valid_after_utc.isoformat(), "ca_names_its_key": certs.ca_names_its_key(fleet),
+           "release_key": rel.exists(), "units": len(store.units(fleet)),
+           "keys_in_two_places": bool(s.get("keys_in_two_places")), "spare": s.get("spare", "none"),
+           "notices": []}
+    if out["keys_in_two_places"]:
+        out["notices"].append(TWO_PLACES.replace("FLEET", fleet))
+    if not out["ca_names_its_key"]:
+        out["notices"].append(certs.CA_KEY_ID_NOTICE.replace("FLEET", fleet))
+    return out
+
+
+def fleets_state() -> list[dict]:
+    return [fleet_state(f) for f in store.fleets()]
+
+
+# ---- the fleet owner's deeds, at the host (vaultctl) ---------------------------------------------------
+
+def _own(path: Path) -> None:
+    """A deed run as root (to read the old places) leaves the vault's files to the vault's own user."""
+    if os.geteuid() != 0:
+        return
+    st = store.root().stat()
+    for p in [path, *path.rglob("*")] if path.is_dir() else [path]:
+        os.chown(p, st.st_uid, st.st_gid)
+
+
+def _lay_out(d: Path, ca_key: bytes, ca_crt: bytes, rel_key: bytes | None, rel_pub: bytes | None) -> None:
+    d.mkdir(mode=0o700)
+    for sub in ("ca", "release", "register"):
+        (d / sub).mkdir(mode=0o700)
+    (d / "register" / "units").mkdir(mode=0o700)
+    store.write_private(d / "ca" / "ca.key", ca_key)
+    store.write_private(d / "ca" / "ca.crt", ca_crt)
+    if rel_key is not None:
+        store.write_private(d / "release" / "release.key", rel_key)
+        store.write_private(d / "release" / "release.pub", rel_pub)
+
+
+def _no_such_fleet_yet(fleet: str) -> Path:
+    store.good_fleet_name(fleet)
+    d = store.root() / fleet
+    if d.exists():
+        raise Refused(f"the fleet {fleet!r} is in the vault already; nothing was changed", 409)
+    incoming = store.root() / (fleet + ".incoming")
+    if incoming.exists():
+        shutil.rmtree(incoming)        # a deed that was cut off before its last step: start anew
+    return incoming
+
+
+def fleet_new(fleet: str) -> dict:
+    """A new fleet: its CA, with a name of its own, and its release key, made in the vault."""
+    incoming = _no_such_fleet_yet(fleet)
+    ca_key, ca_crt = certs.new_ca_files(fleet)
+    name = certs.ca_common_name(x509.load_pem_x509_certificate(ca_crt))
+    if name in certs.ca_names_in_the_vault():
+        raise Refused(f"a CA of the name {name!r} is in the vault already", 409)
+    _lay_out(incoming, ca_key, ca_crt, *certs.new_release_key_files())
+    _own(incoming)
+    os.rename(incoming, store.root() / fleet)      # from here the signer has the fleet
+    store.set_default_fleet_if_none(fleet)
+    store.log(fleet, "a new fleet: its CA and its release key", AT_THE_HOST, True, ca_name=name)
+    _own(store.root() / fleet)
+    return fleet_state(fleet)
+
+
+def host_cert(fleet: str, name: str, role: str, csr_pem: str) -> dict:
+    """The ground station's own certificate (`gs`) or a station's (`station`): the first is always made here."""
+    what = f"a {role} certificate"
+    if role not in HOST_ROLES:
+        raise Refused(f"at the host: the roles {HOST_ROLES}; a unit or a person asks the signer by a request", 422)
+    if certs.reserved_name(name) and not (role == "gs" and name.lower() == certs.GS_NAME):
+        store.log(fleet, what, AT_THE_HOST, False, "a name of a server of the ground station", name=name)
+        raise Refused(f"{name!r} is a name of a server of the ground station: not a caller's; the page's "
+                      "certificate is made by web-cert")
+    out = certs.issue(fleet, name, role, csr_pem, days=SERVICE_DAYS)
+    store.log(fleet, what, AT_THE_HOST, True, name=name, serial=out["serial"], not_after=out["not_after"])
+    _own(store.fleet_dir(fleet) / "log")
+    return out
+
+
+def web_cert(fleet: str, names: list[str], ips: list[str], out_dir: Path) -> Path:
+    """The page's own key and certificate for this fleet: a server's only, written where the page reads it."""
+    for n in names:
+        if not certs.well_formed(n):
+            raise Refused(f"not a name: {n!r}", 422)
+    key = ec.generate_private_key(ec.SECP256R1())
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(x509.oid.NameOID.COMMON_NAME, certs.WEB_NAME)]))
+           .sign(key, hashes.SHA256()))
+    dns = ("gs." + certs.FLEET_DNS, f"{fleet}.gs.{certs.FLEET_DNS}", "localhost", *names)
+    out = certs.issue(fleet, certs.WEB_NAME, "gs", csr.public_bytes(certs.PEM).decode(), days=SERVICE_DAYS,
+                      extra_dns=dns, extra_ips=("127.0.0.1", *ips), server_only=True)
+    d = out_dir / fleet
+    d.mkdir(mode=0o750, parents=True, exist_ok=True)
+    store.write_atomic(d / "web.key", key.private_bytes(certs.PEM, serialization.PrivateFormat.PKCS8,
+                                                         serialization.NoEncryption()), mode=0o640)
+    store.write_atomic(d / "web.crt", out["cert_pem"].encode(), mode=0o644)
+    store.write_atomic(d / "ca.crt", out["ca_pem"].encode(), mode=0o644)
+    store.log(fleet, "the page's certificate", AT_THE_HOST, True, serial=out["serial"],
+              not_after=out["not_after"], names=sorted(set(dns)), addresses=sorted({"127.0.0.1", *ips}))
+    _own(store.fleet_dir(fleet) / "log")
+    return d
+
+
+def ca_key_id(fleet: str) -> str:
+    if certs.ca_names_its_key(fleet):
+        return "the fleet CA's certificate names its key already: nothing to do"
+    try:
+        new, former = certs.rewrite_ca_certificate(fleet)
+    except ValueError as e:
+        store.log(fleet, "write the CA's certificate anew, naming its key", AT_THE_HOST, False, str(e))
+        raise Refused(str(e), 409) from None
+    _own(new), _own(former)
+    store.log(fleet, "write the CA's certificate anew, naming its key", AT_THE_HOST, True)
+    return f"wrote {new.name} anew for the same key, name and dates; the former file is {former.name}"
+
+
+# ---- the move of a station's keys from before into the vault -------------------------------------------
+
+def _trial(private_key, public_key) -> bool:
+    """A signature made with the private key verifies with the public one: they are one pair."""
+    text = os.urandom(32)
+    if isinstance(private_key, ec.EllipticCurvePrivateKey):
+        sig = private_key.sign(text, ec.ECDSA(hashes.SHA256()))
+    elif isinstance(private_key, rsa.RSAPrivateKey):
+        sig = private_key.sign(text, padding.PKCS1v15(), hashes.SHA256())
+    else:
+        return False
+    return certs.verify_signature(public_key, sig, text)
+
+
+def _read_old(ca_from: Path, release_from: Path | None) -> dict:
+    """The old places' files, checked: each private key is its public file's, shown by a trial signature."""
+    try:
+        ca_key_pem, ca_crt_pem = (ca_from / OLD_CA_KEY).read_bytes(), (ca_from / OLD_CA_CERT).read_bytes()
+    except OSError as e:
+        raise Refused(f"the CA's files are not at {ca_from}: {e.strerror}", 409) from None
+    ca_key = serialization.load_pem_private_key(ca_key_pem, password=None)
+    ca_crt = x509.load_pem_x509_certificate(ca_crt_pem)
+    if not _trial(ca_key, ca_crt.public_key()):
+        raise Refused(f"{OLD_CA_CERT} is not the certificate of {OLD_CA_KEY}; nothing was moved", 409)
+    if ca_crt.issuer != ca_crt.subject or not certs.signed_by(ca_crt, ca_crt):
+        raise Refused("this CA was signed by another authority: not a fleet's own CA; nothing was moved", 409)
+    old = {"ca_key": ca_key_pem, "ca_crt": ca_crt_pem, "ca": ca_crt, "rel_key": None, "rel_pub": None}
+    if release_from is not None:
+        try:
+            rk, rp = (release_from / OLD_RELEASE_KEY).read_bytes(), (release_from / OLD_RELEASE_PUB).read_bytes()
+        except OSError as e:
+            raise Refused(f"the release key's files are not at {release_from}: {e.strerror}", 409) from None
+        if not _trial(serialization.load_pem_private_key(rk, password=None), serialization.load_pem_public_key(rp)):
+            raise Refused(f"{OLD_RELEASE_PUB} is not the public half of {OLD_RELEASE_KEY}; nothing was moved", 409)
+        old["rel_key"], old["rel_pub"] = rk, rp
+    return old
+
+
+def unit_entry(fleet: str, u: dict, lifecycle: str) -> dict:
+    """A register entry, in the one form every writer uses."""
+    return {"unit": u["unit"], "fleet": fleet,
+            "public_keys": {"certificate": u.get("key_sha256") or None},
+            "certificate_not_after": u.get("cert_not_after") or None,
+            "vehicle": u.get("vehicle") or None, "lifecycle": lifecycle, "state": "active",
+            "since": store.now().isoformat(timespec="seconds")}
+
+
+def read_units(units_file: Path) -> list[dict]:
+    """The list of the boards the station knows, as the API writes it at the host (hostpki units)."""
+    try:
+        rows = json.loads(units_file.read_text())["units"]
+        assert isinstance(rows, list) and all(isinstance(r, dict) and isinstance(r.get("unit"), str) for r in rows)
+    except Exception:  # noqa: BLE001
+        raise Refused(f"{units_file}: not a list of units ({{\"units\": [{{\"unit\": ...}}]}})", 422) from None
+    names = [r["unit"] for r in rows]
+    if len(set(names)) != len(names):
+        raise Refused("the list names a unit twice", 422)
+    for n in names:
+        if not certs.well_formed(n):
+            raise Refused(f"not a unit's name: {n!r}", 422)
+    return rows
+
+
+def move_in(fleet: str, ca_from: Path, release_from: Path | None, units: list[dict], yes: bool) -> dict:
+    """The first deed of the move: the station's CA and release key from before become the fleet `fleet` in
+    the vault, and the boards the station knows are written into its register as active. The old private
+    files STAY where they are; `move_finish` removes them. Without `yes` nothing is changed."""
+    if (store.root() / store.good_fleet_name(fleet)).exists() and store.state(fleet).get("keys_in_two_places"):
+        raise Refused(f"the fleet {fleet!r} was moved in already; its keys are in two places: run "
+                      "move-in --finish", 409)
+    incoming = _no_such_fleet_yet(fleet)
+    old = _read_old(ca_from, release_from)
+    name = certs.ca_common_name(old["ca"])
+    if name in certs.ca_names_in_the_vault():
+        raise Refused(f"a CA of the name {name!r} is in the vault already: one station's CA from before can "
+                      "be moved in, once", 409)
+    plan = {"fleet": fleet, "ca_name": name, "ca_not_after": old["ca"].not_valid_after_utc.isoformat(),
+            "release_key": old["rel_key"] is not None, "units": [u["unit"] for u in units], "moved": False}
+    if not yes:
+        return plan
+    _lay_out(incoming, old["ca_key"], old["ca_crt"], old["rel_key"], old["rel_pub"])
+    for u in units:
+        (incoming / "register" / "units" / (u["unit"] + ".json")).write_text(
+            json.dumps(unit_entry(fleet, u, "from before the vault"), indent=1, sort_keys=True) + "\n")
+    (incoming / "state.json").write_text(json.dumps({"keys_in_two_places": True, "moved_in": store.now().isoformat(
+        timespec="seconds")}, indent=1, sort_keys=True) + "\n")
+    _own(incoming)
+    os.rename(incoming, store.root() / fleet)      # one step: from here the signer has the fleet
+    store.set_default_fleet_if_none(fleet)
+    store.log(fleet, "the move into the vault: the CA and the release key from before", AT_THE_HOST, True,
+              ca_name=name, units=len(units), release_key=plan["release_key"])
+    _own(store.root() / fleet)
+    return {**plan, "moved": True}
+
+
+def move_finish(fleet: str, ca_from: Path, release_from: Path | None) -> list[str]:
+    """The second deed: the old private files are removed. Only files that hold THIS fleet's keys are touched;
+    after it the way back to the code from before is gone."""
+    what = "the move's finish: the old private files are removed"
+    if not store.state(fleet).get("keys_in_two_places"):
+        raise Refused(f"the fleet {fleet!r} has its keys in one place: nothing to finish", 409)
+    d = store.fleet_dir(fleet)
+    pairs = [(ca_from / OLD_CA_KEY, d / "ca" / "ca.key")]
+    if release_from is not None:
+        pairs.append((release_from / OLD_RELEASE_KEY, d / "release" / "release.key"))
+    elif (d / "release" / "release.key").exists():
+        raise Refused("this fleet has a release key from before: name its old place too (--release-from)", 422)
+    for old, mine in pairs:        # check all before removing any
+        if old.exists():
+            a = serialization.load_pem_private_key(old.read_bytes(), password=None).public_key()
+            b = serialization.load_pem_private_key(mine.read_bytes(), password=None).public_key()
+            if not certs.same_public_key(a, b):
+                store.log(fleet, what, AT_THE_HOST, False, f"{old.name} at the old place is another key")
+                raise Refused(f"{old} is not this fleet's key; nothing was removed", 409)
+    gone = []
+    for old, _ in pairs:
+        if old.exists():
+            old.unlink()
+            gone.append(str(old))
+        (old.parent / MOVED_NOTE).write_text(
+            f"The private key that lay here is in the ground station's security vault, fleet {fleet!r}, "
+            f"since {store.now().date().isoformat()}. The public files beside this note are as they were.\n")
+    store.set_state(fleet, keys_in_two_places=False, move_finished=store.now().isoformat(timespec="seconds"))
+    store.log(fleet, what, AT_THE_HOST, True, removed=len(gone))
+    _own(d)
+    return gone

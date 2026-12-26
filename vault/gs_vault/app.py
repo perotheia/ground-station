@@ -1,0 +1,112 @@
+"""The signer's routes, on the ground station's own network only (no published port).
+
+No key and no token opens anything here. A route that gives a signature takes a request that proves itself
+(signer.py); the others read public things: a fleet's CA certificate, its state, the certificates it gave.
+"""
+from __future__ import annotations
+
+import contextlib
+import logging
+from urllib.parse import unquote
+
+from fastapi import FastAPI, Header, Request
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel
+
+from . import certs, signer, store
+from .store import Refused
+
+log = logging.getLogger("uvicorn.error")
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """At every start the signer says what the fleet owner has to do (keys in two places, a CA from before)."""
+    try:
+        for s in signer.fleets_state():
+            for n in s["notices"]:
+                log.warning("fleet %s: %s", s["fleet"], n)
+    except Refused as e:
+        log.warning("%s", e.reason)
+    yield
+
+
+app = FastAPI(title="gs-vault", docs_url=None, redoc_url=None, openapi_url=None, lifespan=_lifespan)
+
+
+@app.exception_handler(Refused)
+async def _refused(_request: Request, e: Refused) -> JSONResponse:
+    return JSONResponse(status_code=e.status, content={"detail": e.reason})
+
+
+def _fleet(fleet: str) -> str:
+    """The fleet a caller names; who names none means the station's first one."""
+    if fleet:
+        return fleet
+    f = store.default_fleet()
+    if f is None:
+        raise Refused("no fleet is in the vault yet: the fleet owner makes one at the host "
+                      "(vaultctl fleet-new, or move-in for a station from before)", 503)
+    return f
+
+
+@app.get("/healthz")
+def healthz() -> dict:
+    return {"ok": True, "fleets": len(store.fleets())}
+
+
+@app.get("/v1/fleets")
+def fleets() -> dict:
+    return {"fleets": signer.fleets_state()}
+
+
+@app.get("/v1/ca")
+def ca(fleet: str = "") -> dict:
+    f = _fleet(fleet)
+    return {"fleet": f, "ca_pem": certs.public_ca(f).public_bytes(certs.PEM).decode()}
+
+
+@app.get("/v1/issued")
+def issued(fleet: str = "") -> dict:
+    rows = signer.issued(_fleet(fleet))
+    return {"issued": rows, "count": len(rows)}
+
+
+@app.get("/v1/check")
+def check(x_gs_fleet: str = Header(default=""), x_client_cert: str = Header(default="")) -> Response:
+    """For the page, before every call it lets through (nginx auth_request): the caller's certificate, as nginx
+    escapes it, and the fleet of the server block. The answer's headers carry what the certificate proves."""
+    if not x_client_cert:
+        raise Refused("no certificate")
+    who = signer.check(_fleet(x_gs_fleet), unquote(x_client_cert))
+    return Response(status_code=204, headers={"X-GS-Fleet": who["fleet"], "X-GS-Caller": who["name"],
+                                              "X-GS-Role": who["role"], "X-GS-Serial": who["serial"]})
+
+
+class Signed(BaseModel):
+    model_config = {"extra": "forbid"}
+    fleet: str = ""
+    text: str               # the signed text, exactly as it was signed
+    signature: str          # base64
+    cert_pem: str           # the certificate whose key signed it
+
+
+@app.post("/v1/renew")
+def renew(req: Signed) -> dict:
+    return signer.renew(_fleet(req.fleet), req.text.encode("utf-8"), req.signature, req.cert_pem)
+
+
+class RelaySign(BaseModel):
+    model_config = {"extra": "forbid"}
+    fleet: str = ""
+    device_id: str
+    csr_pem: str
+    role: str = "rig"
+    door: str = ""
+    caller: str = ""
+
+
+@app.post("/v1/relay-sign")
+def relay_sign(req: RelaySign) -> dict:
+    """Step 1's rule, until sec/G4 and sec/G4a take it away (signer.relay_sign)."""
+    return signer.relay_sign(_fleet(req.fleet), req.device_id, req.role, req.csr_pem, req.door, req.caller)

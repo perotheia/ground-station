@@ -1,0 +1,158 @@
+"""The vault's files: fleets, their state, the log, and the memory of requests already used.
+
+    <vault>/<fleet>/ca/ca.key, ca.crt          the fleet's certificate authority
+    <vault>/<fleet>/release/release.key, .pub  the fleet's signing key for updates
+    <vault>/<fleet>/people                     the people of the fleet (sec/G4)
+    <vault>/<fleet>/register/units/<unit>.json one entry per board
+    <vault>/<fleet>/log                        one line per signature given or refused, and per deed at the host
+    <vault>/<fleet>/seen/                      requests already used, until they are too old to pass anyway
+    <vault>/<fleet>/state.json                 what is shown of the fleet (keys in two places, the spare)
+    <vault>/.default-fleet                     the fleet a caller means who names none (the first one made);
+                                               the dot keeps it out of the fleets' own names
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import time
+from pathlib import Path
+
+FLEET_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$")   # a DNS label: the page serves <fleet>.gs.fleet.theia
+UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
+AT_THE_HOST = "at the host"      # for whom a deed of vaultctl is logged: who was at the host cannot be known
+
+
+class Refused(Exception):
+    """The signer's no, with its reason. `status` is what a route answers with."""
+
+    def __init__(self, reason: str, status: int = 403):
+        super().__init__(reason)
+        self.reason, self.status = reason, status
+
+
+def root() -> Path:
+    p = Path(os.environ.get("GS_VAULT_DIR", "/security-vault"))
+    if not p.is_dir():
+        raise Refused(f"the security vault is not there ({p})", 503)
+    return p
+
+
+def good_fleet_name(fleet: str) -> str:
+    if not isinstance(fleet, str) or not FLEET_RE.match(fleet):
+        raise Refused("a fleet's name: small letters, digits and '-', 32 at most, no '-' at an end", 422)
+    return fleet
+
+
+def fleets() -> list[str]:
+    return sorted(d.name for d in root().iterdir()
+                  if d.is_dir() and FLEET_RE.match(d.name) and (d / "ca" / "ca.crt").exists())
+
+
+def fleet_dir(fleet: str) -> Path:
+    d = root() / good_fleet_name(fleet)
+    if not (d / "ca" / "ca.crt").exists():
+        raise Refused(f"no fleet {fleet!r} in the vault", 404)
+    return d
+
+
+def default_fleet() -> str | None:
+    f = root() / ".default-fleet"
+    name = f.read_text().strip() if f.exists() else ""
+    return name if name in fleets() else None
+
+
+def set_default_fleet_if_none(fleet: str) -> None:
+    if default_fleet() is None:
+        write_atomic(root() / ".default-fleet", (fleet + "\n").encode())
+
+
+def write_private(path: Path, data: bytes) -> None:
+    """A new file that only the vault's user reads. Never over a file that exists."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+
+def write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
+    tmp = path.with_name(path.name + ".new")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def state(fleet: str) -> dict:
+    f = fleet_dir(fleet) / "state.json"
+    return json.loads(f.read_text()) if f.exists() else {}
+
+
+def set_state(fleet: str, **changes) -> dict:
+    s = {**state(fleet), **changes}
+    write_atomic(fleet_dir(fleet) / "state.json", (json.dumps(s, indent=1, sort_keys=True) + "\n").encode())
+    return s
+
+
+def now() -> dt.datetime:
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def log(fleet: str, what: str, for_whom: str, given: bool, reason: str = "", **more) -> dict:
+    """One line of the fleet's log: what was asked, for whom, when, and whether it was given; a refusal with
+    its reason. Appended, never rewritten."""
+    row = {"time": now().isoformat(timespec="seconds"), "what": what, "for": for_whom,
+           "result": "given" if given else "refused", **({"reason": reason} if reason else {}), **more}
+    fd = os.open(fleet_dir(fleet) / "log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+    return row
+
+
+def log_lines(fleet: str, last: int = 500) -> list[dict]:
+    f = fleet_dir(fleet) / "log"
+    rows = [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()] if f.exists() else []
+    return rows[-last:]
+
+
+def once(fleet: str, nonce: str, keep_s: int) -> None:
+    """A request passes once: its nonce is kept, on disk so that a restart does not forget, for as long as
+    its time would still be taken."""
+    d = fleet_dir(fleet) / "seen"
+    d.mkdir(mode=0o700, exist_ok=True)
+    t = time.time()
+    for old in d.iterdir():
+        try:
+            if float(old.read_text() or 0) < t:
+                old.unlink()
+        except (OSError, ValueError):
+            pass
+    try:
+        write_private(d / hashlib.sha256(nonce.encode()).hexdigest(), str(t + keep_s).encode())
+    except FileExistsError:
+        raise Refused("this request was used already: a signed request passes once") from None
+
+
+def unit_file(fleet: str, unit: str) -> Path:
+    if not UNIT_RE.match(unit) or unit.endswith(".") or ".." in unit:
+        raise Refused("a unit's name: letters, digits, . _ - (max 63), no dot at the end, no empty label", 422)
+    d = fleet_dir(fleet) / "register" / "units"
+    d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return d / (unit + ".json")
+
+
+def unit(fleet: str, name: str) -> dict | None:
+    f = unit_file(fleet, name)
+    return json.loads(f.read_text()) if f.exists() else None
+
+
+def units(fleet: str) -> list[dict]:
+    d = fleet_dir(fleet) / "register" / "units"
+    return [json.loads(f.read_text()) for f in sorted(d.glob("*.json"))] if d.is_dir() else []
+
+
+def write_unit(fleet: str, entry: dict) -> None:
+    write_atomic(unit_file(fleet, entry["unit"]), (json.dumps(entry, indent=1, sort_keys=True) + "\n").encode())

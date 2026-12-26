@@ -1,0 +1,106 @@
+"""vaultctl: the fleet owner's deeds, at the ground station's host. No route reaches them.
+
+    docker compose exec gs-vault vaultctl fleets
+    docker compose exec gs-vault vaultctl fleet-new FLEET
+    docker compose exec -T gs-vault vaultctl cert FLEET --role gs|station NAME < request.csr > NAME.crt
+    docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
+    docker compose exec gs-vault vaultctl ca-key-id FLEET
+    docker compose exec gs-vault vaultctl log FLEET
+
+The move of a station's keys from before (docs/INSTALL-FLEET-HOST.md, "The move into the vault"); the old
+places are mounted for these two runs only, which therefore run as root and leave the files to the vault's user:
+
+    docker compose run --rm --user 0 -v OLD_CA:/run/old-ca -v OLD_RELEASE:/run/old-release -v LIST:/run/units.json:ro \\
+        gs-vault vaultctl move-in FLEET --ca-from /run/old-ca --release-from /run/old-release --units /run/units.json [--yes]
+    ... gs-vault vaultctl move-in FLEET --finish --ca-from /run/old-ca --release-from /run/old-release
+
+Every deed is a line in the fleet's log, for whom: "at the host".
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from pathlib import Path
+
+from . import signer, store
+from .store import Refused
+
+
+def _web_dir() -> Path:
+    return Path(os.environ.get("GS_WEB_TLS_DIR", "/run/gs-web-tls"))
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="vaultctl", description="The fleet owner's deeds at the ground station's host.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("fleets", help="the fleets of this vault and their state (public things only)")
+    sub.add_parser("fleet-new", help="a new fleet: its CA and its release key").add_argument("fleet")
+    c = sub.add_parser("cert", help="the ground station's own or a station's certificate, for the request on stdin")
+    c.add_argument("fleet"), c.add_argument("name"), c.add_argument("--role", required=True, choices=signer.HOST_ROLES)
+    w = sub.add_parser("web-cert", help="the page's key and certificate for this fleet (a server's only)")
+    w.add_argument("fleet")
+    w.add_argument("--name", action="append", default=[], help="a further DNS name the page is reached by")
+    w.add_argument("--ip", action="append", default=[], help="a further address the page is reached by")
+    sub.add_parser("ca-key-id", help="write a CA certificate from before anew so that it names its key "
+                                     "(same key, name and dates)").add_argument("fleet")
+    lg = sub.add_parser("log", help="the fleet's log, newest last")
+    lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
+    m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
+    m.add_argument("fleet")
+    m.add_argument("--ca-from", type=Path, required=True, help="the folder with ca.key and ca.crt")
+    m.add_argument("--release-from", type=Path, help="the folder with artifact-signing-key.pem and "
+                                                     "artifact-verify-key.pem")
+    m.add_argument("--no-release-key", action="store_true", help="this station has no release key")
+    m.add_argument("--units", type=Path, help="the list of the boards the station knows (hostpki units)")
+    m.add_argument("--yes", action="store_true", help="do it; without, the move is only shown")
+    m.add_argument("--finish", action="store_true", help="the second deed: remove the old private files")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "fleets":
+            for s in signer.fleets_state():
+                print(json.dumps(s, sort_keys=True))
+                for n in s["notices"]:
+                    print(f"NOTICE {s['fleet']}: {n}", file=sys.stderr)
+        elif a.cmd == "fleet-new":
+            s = signer.fleet_new(a.fleet)
+            print(f"the fleet {a.fleet!r} is made: CA {s['ca_name']!r} until {s['ca_not_after'][:10]}, a release key; "
+                  "next: vaultctl web-cert, and the first person (people)")
+        elif a.cmd == "cert":
+            sys.stdout.write(signer.host_cert(a.fleet, a.name, a.role, sys.stdin.read())["cert_pem"])
+        elif a.cmd == "web-cert":
+            d = signer.web_cert(a.fleet, a.name, a.ip, _web_dir())
+            print(f"wrote web.key, web.crt, ca.crt to {d}; restart the page (gs-web) to take them")
+        elif a.cmd == "ca-key-id":
+            print("vaultctl: " + signer.ca_key_id(a.fleet))
+        elif a.cmd == "log":
+            for r in store.log_lines(a.fleet, a.last):
+                print(json.dumps(r, sort_keys=True))
+        elif a.cmd == "move-in":
+            if (a.release_from is None) == (not a.no_release_key):
+                raise Refused("name the release key's old place (--release-from), or say --no-release-key", 422)
+            if a.finish:
+                gone = signer.move_finish(a.fleet, a.ca_from, a.release_from)
+                print(f"the move of {a.fleet!r} is finished: {len(gone)} old private file(s) removed; the fleet's "
+                      "keys are in the vault only. There is no way back to the code from before.")
+            else:
+                if a.units is None:
+                    raise Refused("name the list of the boards the station knows (--units FILE; an empty list "
+                                  "is a list too): a board that is not in the register is not served", 422)
+                p = signer.move_in(a.fleet, a.ca_from, a.release_from, signer.read_units(a.units), a.yes)
+                print(f"fleet {p['fleet']!r}: CA {p['ca_name']!r} until {p['ca_not_after'][:10]}; release key: "
+                      f"{'yes' if p['release_key'] else 'none'}; {len(p['units'])} board(s) into the register as active:")
+                for u in p["units"]:
+                    print(f"  {u}")
+                print("MOVED. The old private files are still where they were: the fleet's keys are in two "
+                      "places until 'move-in --finish'." if p["moved"] else
+                      "NOTHING WAS CHANGED: read the list, then run the same command with --yes.")
+    except Refused as e:
+        print(f"vaultctl: {e.reason}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

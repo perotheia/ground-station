@@ -1,0 +1,87 @@
+"""A vault in a temporary folder for each test; every key and certificate is made in the test."""
+from __future__ import annotations
+
+import base64
+import json
+import secrets
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+PEM = serialization.Encoding.PEM
+
+
+@pytest.fixture(autouse=True)
+def vault(tmp_path, monkeypatch):
+    v = tmp_path / "security-vault"
+    v.mkdir(mode=0o700)
+    monkeypatch.setenv("GS_VAULT_DIR", str(v))
+    monkeypatch.setenv("GS_WEB_TLS_DIR", str(tmp_path / "web-tls"))
+    for var in ("MENDER_SERVER", "MENDER_SERVER_HOST", "GS_RESERVED_NAMES", "GS_PKI_DAYS", "GS_PKI_OPERATOR_DAYS"):
+        monkeypatch.delenv(var, raising=False)
+    return v
+
+
+def new_key():
+    return ec.generate_private_key(ec.SECP256R1())
+
+
+def csr_for(name: str, key=None) -> tuple[object, str]:
+    key = key or new_key()
+    csr = (x509.CertificateSigningRequestBuilder()
+           .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])).sign(key, hashes.SHA256()))
+    return key, csr.public_bytes(PEM).decode()
+
+
+def signed(key, purpose: str, fleet: str, **fields) -> tuple[bytes, str]:
+    """A text as a caller makes it, and its signature (base64) by `key`."""
+    body = {"purpose": purpose, "fleet": fleet, "time": int(time.time()), "nonce": secrets.token_urlsafe(18)}
+    body.update(fields)
+    text = json.dumps(body).encode()
+    return text, base64.b64encode(key.sign(text, ec.ECDSA(hashes.SHA256()))).decode()
+
+
+def old_station(folder: Path, ca_name: str = "perotheia fleet CA", release: bool = True) -> dict:
+    """The files of a station from before the vault: a CA and a release key at their old places."""
+    import datetime as dt
+    from gs_vault import certs
+    ca_dir, rel_dir = folder / "fleet-ca", folder / "swp-signing"
+    ca_dir.mkdir(parents=True), rel_dir.mkdir(parents=True)
+    key = new_key()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, ca_name),
+                      x509.NameAttribute(NameOID.ORGANIZATION_NAME, "perotheia fleet")])
+    now = dt.datetime.now(dt.timezone.utc)
+    crt = certs.ca_certificate(key, name, now - dt.timedelta(days=30), now + dt.timedelta(days=3000))
+    priv = lambda k: k.private_bytes(PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())  # noqa: E731
+    (ca_dir / "ca.key").write_bytes(priv(key))
+    (ca_dir / "ca.crt").write_bytes(crt.public_bytes(PEM))
+    rel = new_key()
+    if release:
+        (rel_dir / "artifact-signing-key.pem").write_bytes(priv(rel))
+        (rel_dir / "artifact-verify-key.pem").write_bytes(
+            rel.public_key().public_bytes(PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    return {"ca_dir": ca_dir, "rel_dir": rel_dir if release else None, "ca_key": key, "ca_crt": crt}
+
+
+def cert_from(ca_key, ca_crt, name: str, role: str, days: int = 30) -> str:
+    """A certificate as the signer from before gave it (step 1's form), signed by a station's old CA."""
+    import datetime as dt
+    key = new_key()
+    now = dt.datetime.now(dt.timezone.utc)
+    c = (x509.CertificateBuilder()
+         .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name),
+                                  x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, role)]))
+         .issuer_name(ca_crt.subject).public_key(key.public_key()).serial_number(x509.random_serial_number())
+         .not_valid_before(now - dt.timedelta(minutes=5)).not_valid_after(now + dt.timedelta(days=days))
+         .add_extension(x509.SubjectAlternativeName([x509.UniformResourceIdentifier(f"theia:{role}:{name}")]),
+                        critical=False)
+         .sign(ca_key, hashes.SHA256()))
+    return c.public_bytes(PEM).decode()
