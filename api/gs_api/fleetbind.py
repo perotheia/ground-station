@@ -42,11 +42,13 @@ class Caller:
     role: str = "operator"
 
 
-# What the page lets in, and where: a person with the role operator everywhere but at the one call that
-# provisions; a station at that call and nowhere else. nginx decides it first (web/fleet-server.conf.in);
-# it is decided here again, because this is where the call is carried out.
+# What the page lets in, and where: a person with the role operator everywhere but at the calls that
+# provision; a station at those calls and nowhere else. nginx decides it first (web/fleet-server.conf.in);
+# it is decided here again, because this is where the call is carried out. The two calls: a board reachable
+# from the ground station, provisioned by colony's play (POST /api/rigs); and a unit's certificate for a pack
+# that the station prepares itself (POST /api/pki/board-certificate, the security model's P6).
 PAGE_ROLES = ("operator", "station")
-STATIONS_CALL = ("POST", "/api/rigs")
+STATIONS_CALLS = (("POST", "/api/rigs"), ("POST", "/api/pki/board-certificate"))
 
 
 # The person a request came for, by the page. None: the host's door (the fleet owner's tools, colony's play)
@@ -91,9 +93,10 @@ async def who(request: Request) -> None:
         role = request.headers.get("x-gs-role", "")
         if role not in PAGE_ROLES:
             raise Refused("the page did not say with which role this call comes (operator, or a station)")
-        if role == "station" and (request.method, request.url.path.rstrip("/")) != STATIONS_CALL:
-            raise Refused("a station's certificate opens one call, the one that provisions a board "
-                          "(POST /api/rigs); everything else of the page is for a person's")
+        if role == "station" and (request.method, request.url.path.rstrip("/")) not in STATIONS_CALLS:
+            raise Refused("a station's certificate opens the two calls that provision a board (POST /api/rigs, "
+                          "and POST /api/pki/board-certificate for a pack it prepares); everything else of the page "
+                          "is for a person's")
         CALLER.set(Caller(fleet, request.headers.get("x-gs-caller", ""), role))
     else:
         CALLER.set(None)

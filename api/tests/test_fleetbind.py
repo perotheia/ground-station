@@ -688,7 +688,7 @@ def test_a_call_by_the_page_that_names_no_fleet_is_refused(station):
         assert r.status_code == 403 and "with which role" in r.json()["detail"], (role, r.text)
 
 
-def test_a_stations_certificate_opens_the_one_call_that_provisions_and_nothing_else(station, colony):
+def test_a_stations_certificate_opens_the_calls_that_provision_and_nothing_else(station, colony):
     """By the page: a station is let in at POST /api/rigs and nowhere else; a person is let in everywhere
     else and not there. nginx decides it first (test_web_door.py); the API decides it again."""
     from vaulthelp import a_station, run_word
@@ -696,9 +696,11 @@ def test_a_stations_certificate_opens_the_one_call_that_provisions_and_nothing_e
     as_station = {**_page(SECOND, "station-01"), "X-GS-Role": "station"}
     for method, path in (("GET", "/api/devices"), ("GET", "/api/fleet"), ("GET", "/api/runs"), ("GET", "/api/pki/ca"),
                          ("POST", "/api/deployments/app"), ("POST", "/api/deployments/base"), ("POST", "/api/rigs/car-b1/deploy"),
-                         ("POST", "/api/pki/board-certificate")):
+                         ("GET", "/api/pki/board-certificate"), ("POST", "/api/pki/release-signature")):
         r = c.request(method, path, headers=as_station, json={} if method != "GET" else None)
-        assert r.status_code == 403 and "opens one call" in r.json()["detail"], (method, path, r.text)
+        assert r.status_code in (403, 405), (method, path, r.text)
+        if r.status_code == 403:
+            assert "opens the two calls" in r.json()["detail"], (method, path, r.text)
     body = {"name": "car-b2", "address": "192.0.2.52", "user": "root", "role": "master"}
     with person(None):
         before = len(colony.created)

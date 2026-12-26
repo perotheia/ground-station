@@ -455,18 +455,20 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/rigs", "= /vault/person-certificate",
-                               "= /vault/release-signature"]
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/pki/board-certificate", "= /api/rigs",
+                               "= /vault/person-certificate", "= /vault/release-signature"]
     assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
     station = serving.pop("= /_who_station")
     assert "internal;" in station and re.findall(r"proxy_pass\s+(\S+);", station) == ["http://gs-vault:8080/v1/check?roles=operator,station"]
     # the station's one call: POST only, its own question to the signer, and the file it includes is the
     # common one with that question and nothing else changed
     rigs = serving.pop("= /api/rigs")
-    assert "if ($request_method != POST) { return 405; }" in rigs and "include /etc/nginx/gs-ask-the-signer-station.conf;" in rigs
-    assert "gs-ask-the-signer.conf" not in rigs and re.findall(r"proxy_pass\s+(\S+);", rigs) == ["http://gs-api:8080/api/rigs"]
-    for header in ("X-GS-Door \"page\"", "X-GS-Fleet $gs_fleet", "X-GS-Caller $gs_caller", "X-GS-Role $gs_role"):
-        assert f"proxy_set_header {header};" in rigs and f"proxy_set_header {header};" in serving["/api/"], header
+    board = serving.pop("= /api/pki/board-certificate")                 # its second call: a unit's certificate for a pack
+    for loc, path in ((rigs, "/api/rigs"), (board, "/api/pki/board-certificate")):
+        assert "if ($request_method != POST) { return 405; }" in loc and "include /etc/nginx/gs-ask-the-signer-station.conf;" in loc
+        assert "gs-ask-the-signer.conf" not in loc and re.findall(r"proxy_pass\s+(\S+);", loc) == [f"http://gs-api:8080{path}"]
+        for header in ("X-GS-Door \"page\"", "X-GS-Fleet $gs_fleet", "X-GS-Caller $gs_caller", "X-GS-Role $gs_role"):
+            assert f"proxy_set_header {header};" in loc and f"proxy_set_header {header};" in serving["/api/"], header
     def lines(f):
         return [x.strip() for x in (WEB / f).read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
     assert lines("gs-ask-the-signer-station.conf") == [x.replace("/_who;", "/_who_station;") for x in lines("gs-ask-the-signer.conf")]
@@ -762,7 +764,8 @@ def test_a_stations_certificate_opens_the_call_that_provisions_and_nothing_else(
     for method, path in (("GET", "/api/rigs"), ("PUT", "/api/rigs"), ("DELETE", "/api/rigs")):
         assert _send(door, method, path, who=station)[0] == 405, (method, path)
     for method, path in (("GET", "/api/fleet"), ("POST", "/api/rigs/car-1/deploy"), ("POST", "/api/rigs/"), ("GET", "/"),
-                         ("POST", "/api/deployments/base"), ("GET", "/api/pki/ca"), ("POST", "/api/pki/board-certificate")):
+                         ("POST", "/api/deployments/base"), ("GET", "/api/pki/ca"), ("POST", "/api/pki/board-certificate/"),
+                         ("POST", "/api/pki/release-signature")):
         status, body = _send(door, method, path, {} if method != "GET" else None, who=station)
         assert status == 403 and '"key"' not in body, (method, path, body)
     status, body = _send(door, "POST", "/api/rigs", {}, who=person, headers={"X-GS-Role": "station"})
@@ -772,6 +775,20 @@ def test_a_stations_certificate_opens_the_call_that_provisions_and_nothing_else(
         assert status == 403 and '"key"' not in body, body
     # through the other fleet's block, with this fleet's station: refused (the block names its own fleet)
     status, body = _send(door, "POST", "/api/rigs", {}, who=station, sni="another-fleet.gs.fleet.theia")
+    assert status == 403 and '"key"' not in body, body
+    # its second call: a unit's certificate for a pack it prepares, the same way and no wider
+    status, body = _send(door, "POST", "/api/pki/board-certificate", {"device_id": "u-1", "csr_pem": "x", "run": "x"},
+                         who=station, headers={"X-GS-Role": "operator", "X-GS-Caller": "someone"})
+    got = json.loads(body)
+    assert status == 200 and (got["role"], got["caller"], got["fleet"], got["uri"]) == ("station", "station-01", "ours",
+                                                                                         "/api/pki/board-certificate"), body
+    assert _send(door, "GET", "/api/pki/board-certificate", who=station)[0] == 405
+    for who in (None, door["ours"]["rig"], door["ours"]["gs"], door["theirs"]["station"]):
+        status, body = _send(door, "POST", "/api/pki/board-certificate", {}, who=who)
+        assert status == 403 and '"key"' not in body, body
+    status, body = _send(door, "POST", "/api/pki/board-certificate", {}, who=person)
+    assert status == 200 and json.loads(body)["role"] == "operator", body     # the API refuses a person there (test_pki.py)
+    status, body = _send(door, "POST", "/api/pki/board-certificate", {}, who=station, sni="another-fleet.gs.fleet.theia")
     assert status == 403 and '"key"' not in body, body
 
 

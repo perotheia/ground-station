@@ -147,6 +147,23 @@ server {
         proxy_set_header X-GS-Role $gs_role;
     }
 
+    # THE STATION'S SECOND CALL: a unit's certificate for a pack the station prepares itself (the security model's
+    # P6), with a run it signed for that unit. POST only, the same question to the signer as above; the API
+    # decides again that the certificate that came in is the one that signed the run.
+    location = /api/pki/board-certificate {
+        if ($request_method != POST) { return 405; }
+        include /etc/nginx/gs-ask-the-signer-station.conf;
+        client_max_body_size 32k;
+        proxy_pass http://gs-api:8080/api/pki/board-certificate;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-GS-Key "${GS_API_KEY}";
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Fleet $gs_fleet;
+        proxy_set_header X-GS-Caller $gs_caller;
+        proxy_set_header X-GS-Role $gs_role;
+    }
+
     # SPA fallback: any non-file route serves index.html (client-side tabs).
     location / {
         include /etc/nginx/gs-ask-the-signer.conf;

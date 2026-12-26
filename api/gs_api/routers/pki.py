@@ -18,7 +18,7 @@ from pathlib import Path
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from .. import stationrun, vault_client
+from .. import fleetbind, stationrun, vault_client
 
 log = logging.getLogger("uvicorn.error")
 router = APIRouter(prefix="/api/pki", tags=["pki"])
@@ -91,14 +91,33 @@ def board_certificate(req: BoardRequest, x_gs_door: str = Header(default="")) ->
     no signature anywhere. A person's certificate is asked at the page's open place with their listed SSH
     key (tools/operator-cert.sh).
 
-    Not by the page: the play asks from the ground station's own network. While its hour lasts a run is as
-    good as the station's word, so the place where it buys a certificate is not opened to everybody who
-    holds a person's certificate."""
-    if x_gs_door:
-        raise HTTPException(status_code=403, detail="a board's certificate is asked by the play that provisions "
-                            "it, at the ground station's own door; by the page nothing is signed")
-    return vault_client.ask("POST", "/v1/board-certificate",
-                            {**stationrun.unpack(req.run), "device_id": req.device_id, "csr_pem": req.csr_pem})
+    By the page only for a STATION, with its own certificate: a station that prepares a unit's pack itself (the
+    security model's P6; ivxemu.unit) asks here with a run it signed, as colony's play does at the host's door.
+    The certificate that opened the door must be the one that signed the run, and of the block's fleet. While
+    its hour lasts a run is as good as the station's word, so this place is not opened to whoever holds a
+    person's certificate: a person by the page is refused here, whatever run they carry."""
+    run = stationrun.unpack(req.run)
+    c = fleetbind.CALLER.get()
+    if x_gs_door or c is not None:
+        if c is None or c.role != "station":
+            raise HTTPException(status_code=403, detail="by the page a board's certificate is asked by a station "
+                                "with its own certificate, never with a person's")
+        if _subject_cn(run["cert_pem"]) != c.name:
+            raise HTTPException(status_code=403, detail="this run was signed by another station than the one "
+                                "whose certificate opened the door")
+    return vault_client.ask("POST", "/v1/board-certificate", {**run, "device_id": req.device_id, "csr_pem": req.csr_pem},
+                            in_fleet=c.fleet if c else None)
+
+
+def _subject_cn(cert_pem: str) -> str:
+    """The common name of a certificate the run carries; "" when it has none (the signer refuses such a run)."""
+    from cryptography import x509
+    from cryptography.x509.oid import NameOID
+    try:
+        cns = x509.load_pem_x509_certificate(cert_pem.encode()).subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    except ValueError:
+        return ""
+    return str(cns[0].value) if len(cns) == 1 else ""
 
 
 def own_dir(fleet: str) -> Path:

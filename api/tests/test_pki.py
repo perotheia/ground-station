@@ -247,13 +247,70 @@ def _by_the_page(caller: str) -> dict:
                                              ("unit-0001", "rig"),       # a board
                                              ("alice", "rig"),           # their own name as a board
                                              ("alice", "gs"), ("fleet-gs", "operator")])
-def test_by_the_page_nothing_is_signed(signer, device_id, role):
+def test_by_the_page_a_person_gets_nothing_signed(signer, device_id, role):
     before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
     r = _sign(signer, device_id, role, headers=_by_the_page("alice"))     # (with a station's good run for that name)
     assert r.status_code in (403, 422) and "cert_pem" not in r.json(), r.text
-    r = _sign(signer, device_id, None, headers={**_by_the_page("station-01"), "X-GS-Role": "station"})
-    assert r.status_code == 403, r.text                                    # a station's certificate opens one call, not this
+    r = _sign(signer, device_id, None, headers=_by_the_page("station-01"))   # the station's name, a person's role
+    assert r.status_code in (403, 422) and "cert_pem" not in r.json(), r.text
     assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
+
+
+# ── a station that prepares a unit's pack itself asks by the page (the security model's P6; nuc test, 26 Dec) ──
+
+def _as_station(name: str = "station-01", fleet: str = "main") -> dict:
+    return {**_by_the_page(name), "X-GS-Fleet": fleet, "X-GS-Role": "station"}
+
+
+def test_by_the_page_a_station_gets_a_units_certificate_for_its_own_run_and_the_unit_is_in_the_register(signer):
+    from gs_vault import store
+    unit = "aee049b8-5df5-4898-8886-f9b24a7ad210"                        # a prepared unit is named by its device id
+    assert store.unit("main", unit) is None
+    r = _sign(signer, unit, None, headers=_as_station())
+    assert r.status_code == 200 and r.json()["case"] == "enrolment" and r.json()["station"] == "station-01", r.text
+    cn, role, dns = _role_of(r.json()["cert_pem"])
+    assert (cn, role) == (unit, "rig") and r.json()["not_after"].startswith("9999-12-31"), r.text
+    entry = store.unit("main", unit)
+    assert entry["state"] == "active" and entry["run"]["station"] == "station-01", entry
+    # control: the same request at the host's door, as colony's play makes it, is what it was
+    assert _sign(signer, "unit-0009", None).status_code == 200
+
+
+@pytest.mark.parametrize("who", ["person", "operator-named-like-the-station", "rig", "no-role", "another-station"])
+def test_by_the_page_only_the_station_that_signed_the_run_gets_a_units_certificate(signer, who):
+    a_station("main", "station-02")                                       # (its certificate is counted as issued)
+    before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
+    headers = {"person": _by_the_page("alice"),
+               "operator-named-like-the-station": _by_the_page("station-01"),
+               "rig": {**_by_the_page("unit-0001"), "X-GS-Role": "rig"},
+               "no-role": {k: v for k, v in _as_station().items() if k != "X-GS-Role"},
+               "another-station": _as_station("station-02")}[who]         # its certificate opened the door; station-01 signed
+    r = _sign(signer, "unit-0003", None, headers=headers)
+    assert r.status_code == 403 and "cert_pem" not in r.json(), r.text
+    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
+    # control: the station that signed the run, with its own certificate
+    assert _sign(signer, "unit-0003", None, headers=_as_station()).status_code == 200
+
+
+def test_by_the_page_a_station_of_another_fleet_gets_nothing(signer, tmp_path, monkeypatch):
+    a_vault(tmp_path, monkeypatch, fleets=("main", "second"))
+    theirs = a_station("second", "station-01")                            # the same name, the other fleet's CA
+    before = signer.get("/api/pki/issued", headers=KEY).json()["count"]
+    # their run for a unit of main, by main's block; their run by their own block for main's name; main's run by their block
+    for run, fleet in ((run_word(["unit-0004"], "main", station=theirs), "main"),
+                       (run_word(["unit-0004"], "second", station=theirs), "main"),
+                       (run_word(["unit-0004"], "main"), "second")):
+        r = _sign(signer, "unit-0004", None, headers=_as_station(fleet=fleet), run=run)
+        assert r.status_code in (403, 422) and "cert_pem" not in r.json(), (fleet, r.text)
+    assert signer.get("/api/pki/issued", headers=KEY).json()["count"] == before
+    assert _sign(signer, "unit-0004", None, headers=_as_station()).status_code == 200       # control
+
+
+def test_by_the_page_one_run_gives_a_unit_one_key(signer):
+    run = run_word(["unit-0005"])
+    assert _sign(signer, "unit-0005", None, headers=_as_station(), run=run).status_code == 200
+    r = _sign(signer, "unit-0005", None, headers=_as_station(), run=run)       # the same run, a new key
+    assert r.status_code == 403 and "another key" in r.json()["detail"], r.text
 
 
 @pytest.mark.parametrize("headers", [{"X-GS-Door": "page"},                          # the page's mark, no name
