@@ -1,7 +1,8 @@
 """vaultctl: the fleet owner's deeds, at the ground station's host. No route reaches them.
 
     docker compose exec gs-vault vaultctl fleets
-    docker compose exec gs-vault vaultctl fleet-new FLEET
+    docker compose exec gs-vault vaultctl fleet-new FLEET --kind development|production     (fixed for good)
+    docker compose exec gs-vault vaultctl fleet-kind FLEET development|production     (once, a fleet from before)
     docker compose exec -T gs-vault vaultctl cert FLEET --role gs|station NAME < request.csr > NAME.crt
     docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
     docker compose exec gs-vault vaultctl ca-key-id FLEET
@@ -19,6 +20,8 @@
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
     docker compose exec gs-vault vaultctl person-roles FLEET NAME --role operator [--role ...]
     docker compose exec gs-vault vaultctl person-remove FLEET NAME [--key SHA256:...]
+    docker compose exec -T gs-vault vaultctl tool-add FLEET NAME --role release < the-tool's-key.pub   (development only)
+    docker compose exec gs-vault vaultctl tool-remove FLEET NAME
     docker compose exec gs-vault vaultctl log FLEET
 
 The move of a station's keys from before (docs/INSTALL-FLEET-HOST.md, "The move into the vault"); the old
@@ -71,7 +74,12 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="vaultctl", description="The fleet owner's deeds at the ground station's host.")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("fleets", help="the fleets of this vault and their state (public things only)")
-    sub.add_parser("fleet-new", help="a new fleet: its CA and its release key").add_argument("fleet")
+    fn = sub.add_parser("fleet-new", help="a new fleet of a kind: its CA and its release key")
+    fn.add_argument("fleet")
+    fn.add_argument("--kind", required=True, choices=signer.KINDS,
+                    help="development (a build tool may sign its releases) or production (people only); never changes")
+    fk = sub.add_parser("fleet-kind", help="the kind of a fleet made before kinds, once; it never changes after")
+    fk.add_argument("fleet"), fk.add_argument("kind", choices=signer.KINDS)
     c = sub.add_parser("cert", help="the ground station's own or a station's certificate, for the request on stdin")
     c.add_argument("fleet"), c.add_argument("name"), c.add_argument("--role", required=True, choices=signer.HOST_ROLES)
     w = sub.add_parser("web-cert", help="the page's key and certificate for this fleet (a server's only)")
@@ -88,6 +96,13 @@ def main(argv: list[str] | None = None) -> int:
     pr = sub.add_parser("person-roles", help="set the roles of a person who is listed")
     pr.add_argument("fleet"), pr.add_argument("name")
     pr.add_argument("--role", action="append", default=[], choices=people.ROLES, required=True)
+    ta = sub.add_parser("tool-add", help="a build tool's release identity, its public SSH key on stdin "
+                                         "(a development fleet only)")
+    ta.add_argument("fleet"), ta.add_argument("name")
+    ta.add_argument("--role", action="append", required=True, choices=["release"],
+                    help="release: the one role a tool may hold (said, so that nobody lists a tool by mistake)")
+    td = sub.add_parser("tool-remove", help="take a build tool off the list: its key signs nothing from then on")
+    td.add_argument("fleet"), td.add_argument("name")
     pd = sub.add_parser("person-remove", help="take a person, or one of their keys, off the list")
     pd.add_argument("fleet"), pd.add_argument("name"), pd.add_argument("--key", default="", help="one key's fingerprint")
     rk = sub.add_parser("release-key", help="the PUBLIC half of the fleet's release key, as PEM: what a board checks "
@@ -139,9 +154,12 @@ def main(argv: list[str] | None = None) -> int:
                 for n in s["notices"]:
                     print(f"NOTICE {s['fleet']}: {n}", file=sys.stderr)
         elif a.cmd == "fleet-new":
-            s = signer.fleet_new(a.fleet)
-            print(f"the fleet {a.fleet!r} is made: CA {s['ca_name']!r} until {s['ca_not_after'][:10]}, a release key; "
-                  "next: vaultctl web-cert, and the first person (people)")
+            s = signer.fleet_new(a.fleet, a.kind)
+            print(f"the fleet {a.fleet!r} ({a.kind}) is made: CA {s['ca_name']!r} until {s['ca_not_after'][:10]}, "
+                  "a release key; next: vaultctl web-cert, and the first person (people)")
+        elif a.cmd == "fleet-kind":
+            signer.set_fleet_kind(a.fleet, a.kind)
+            print(f"the fleet {a.fleet!r} is {a.kind}, for good.")
         elif a.cmd == "cert":
             sys.stdout.write(signer.host_cert(a.fleet, a.name, a.role, sys.stdin.read())["cert_pem"])
         elif a.cmd == "web-cert":
@@ -152,7 +170,8 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "people":
             for p in people.everyone(a.fleet):
                 print(json.dumps({"name": p["name"], "roles": p["roles"], "added": p["added"],
-                                  "keys": [k["fingerprint"] for k in p["keys"]]}, sort_keys=True))
+                                  "keys": [k["fingerprint"] for k in p["keys"]],
+                                  **({"tool": True} if people.is_tool(p) else {})}, sort_keys=True))
         elif a.cmd == "person-add":
             p = signer.person_add(a.fleet, a.name, a.role, sys.stdin.read(), a.another_key)
             print(f"{p['name']!r} is listed for the fleet {a.fleet!r}: roles {', '.join(p['roles'])}; "
@@ -160,6 +179,14 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "person-roles":
             p = signer.person_roles(a.fleet, a.name, a.role)
             print(f"{p['name']!r}: roles {', '.join(p['roles'])}. A certificate given before keeps its role until it ends.")
+        elif a.cmd == "tool-add":
+            p = signer.tool_add(a.fleet, a.name, sys.stdin.read())
+            print(f"the build tool {p['name']!r} may sign releases of the development fleet {a.fleet!r}, with the key "
+                  f"{p['keys'][0]['fingerprint']}. Whoever holds that key's machine can have a release signed "
+                  "here (Security-Model U2); tool-remove ends it.")
+        elif a.cmd == "tool-remove":
+            signer.tool_remove(a.fleet, a.name)
+            print(f"the build tool {a.name!r} is off the list: its key signs nothing from now on.")
         elif a.cmd == "person-remove":
             signer.person_remove(a.fleet, a.name, a.key)
             print(f"{a.name!r}: " + ("that key obtains nothing any more." if a.key else "off the list.") +

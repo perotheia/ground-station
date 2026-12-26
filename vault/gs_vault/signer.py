@@ -30,6 +30,9 @@ AHEAD_S = 60           # and from a clock that is up to a minute ahead
 SERVICE_DAYS = 90      # a service's or a station's own certificate
 NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 HOST_ROLES = ("gs", "station")
+KINDS = ("development", "production")             # a fleet's kind, fixed when it is made (Security-Model A4)
+NO_KIND = ("this fleet has no kind: production's rules apply to it (no build tool). Set it once: "
+           "vaultctl fleet-kind FLEET development|production")
 PERSON_DAYS = {"operator": 7, "service": 1}      # a person's certificate, by its one role
 PERSON_PURPOSE = "person-certificate"
 MAX_TEXT = 8192                                  # a signed text is small: a request, not a file
@@ -212,6 +215,8 @@ def person_certificate(fleet: str, text: bytes, signature: str) -> dict:
         who = name
         if not isinstance(role, str):
             raise Refused(f"role: one of {', '.join(PERSON_DAYS)} (operator when none is named)", 422)
+        if people.is_tool(person):
+            raise Refused(f"{name!r} is a build tool: a tool gets no certificate")
         if role == "release" or not set(person["roles"]) & set(PERSON_DAYS):
             raise Refused("the role release gives no certificate: it is proved for each release by the listed key")
         if role not in PERSON_DAYS:
@@ -277,9 +282,12 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
     what, who = "a release signature", "unknown"
     try:
         person, key, f = _proved_by_a_listed_key(fleet, RELEASE_PURPOSE, text, signature)
-        who = person["name"]
+        who = ("tool " if people.is_tool(person) else "") + person["name"]
         if "release" not in person["roles"]:
             raise Refused(f"the role release is not listed for {who!r}")
+        if people.is_tool(person) and fleet_kind(fleet) != "development":
+            raise Refused(f"a build tool signs a release only in a development fleet; {fleet!r} is "
+                          f"{fleet_kind(fleet) or 'of no kind (production rules)'}")
         artifact, want = f.get("artifact"), f.get("manifest_sha256")
         if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact):
             raise Refused("artifact: the update's name, in the signed text", 422)
@@ -461,6 +469,7 @@ def fleet_state(fleet: str) -> dict:
            "release_key": rel.exists(), "units": len(store.units(fleet)),
            "people": len(people.everyone(fleet)),
            "keys_in_two_places": bool(s.get("keys_in_two_places")), "spare": s.get("spare", "none"),
+           "kind": s.get("kind", ""), "tools": sum(1 for p in people.everyone(fleet) if people.is_tool(p)),
            "notices": []}
     if out["keys_in_two_places"]:
         out["notices"].append(TWO_PLACES.replace("FLEET", fleet))
@@ -470,6 +479,8 @@ def fleet_state(fleet: str) -> dict:
         out["notices"].append(NO_PEOPLE.replace("FLEET", fleet))
     if not out["ca_names_its_key"]:
         out["notices"].append(certs.CA_KEY_ID_NOTICE.replace("FLEET", fleet))
+    if not out["kind"]:
+        out["notices"].append(NO_KIND.replace("FLEET", fleet))
     return out
 
 
@@ -511,20 +522,53 @@ def _no_such_fleet_yet(fleet: str) -> Path:
     return incoming
 
 
-def fleet_new(fleet: str) -> dict:
-    """A new fleet: its CA, with a name of its own, and its release key, made in the vault."""
+def fleet_kind(fleet: str) -> str:
+    """development, production, or "" for a fleet made before kinds (production's rules apply to it)."""
+    k = store.state(fleet).get("kind", "")
+    return k if k in KINDS else ""
+
+
+def _good_kind(kind: str) -> str:
+    if kind not in KINDS:
+        raise Refused(f"kind: {' or '.join(KINDS)}", 422)
+    return kind
+
+
+def set_fleet_kind(fleet: str, kind: str) -> dict:
+    """The kind of a fleet made before kinds, once. A kind once set never changes: a production fleet is
+    not made a development one to let a tool in, nor the other way."""
+    what = "the fleet's kind"
+    try:
+        _good_kind(kind)
+        if fleet_kind(fleet):
+            raise Refused(f"the fleet {fleet!r} is {fleet_kind(fleet)} already: a fleet's kind never changes", 409)
+        store.set_state(fleet, kind=kind)
+    except Refused as e:
+        try:
+            store.log(fleet, what, AT_THE_HOST, False, e.reason)
+        except Refused:
+            pass
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, kind=kind)
+    return fleet_state(fleet)
+
+
+def fleet_new(fleet: str, kind: str = "production") -> dict:
+    """A new fleet of a kind: its CA, with a name of its own, and its release key, made in the vault."""
+    _good_kind(kind)
     incoming = _no_such_fleet_yet(fleet)
     ca_key, ca_crt = certs.new_ca_files(fleet)
     name = certs.ca_common_name(x509.load_pem_x509_certificate(ca_crt))
     if name in certs.ca_names_in_the_vault():
         raise Refused(f"a CA of the name {name!r} is in the vault already", 409)
     _lay_out(incoming, ca_key, ca_crt, *certs.new_release_key_files())
+    store.write_atomic(incoming / "state.json", (json.dumps({"kind": kind}, indent=1) + "\n").encode())
     _own(incoming)
     store.sync_tree(incoming)
     os.rename(incoming, store.root() / fleet)      # from here the signer has the fleet
     store.sync_dir(store.root())
     store.set_default_fleet_if_none(fleet)
-    store.log(fleet, "a new fleet: its CA and its release key", AT_THE_HOST, True, ca_name=name)
+    store.log(fleet, "a new fleet: its CA and its release key", AT_THE_HOST, True, ca_name=name, kind=kind)
     _own(store.root() / fleet)
     _own(store.root() / ".default-fleet")
     return fleet_state(fleet)
@@ -599,6 +643,35 @@ def person_roles(fleet: str, name: str, roles) -> dict:
         store.log(fleet, "a person's roles", AT_THE_HOST, False, e.reason, person=name if store.good_unit_name(name) else "")
         raise
     store.log(fleet, "a person's roles", AT_THE_HOST, True, person=name, roles=p["roles"])
+    return p
+
+
+def tool_add(fleet: str, name: str, key_line: str) -> dict:
+    """A build tool's release identity (Security-Model A4): in a development fleet only."""
+    what = "a build tool is listed"
+    try:
+        if fleet_kind(fleet) != "development":
+            raise Refused(f"a build tool may hold the role release in a development fleet only; {fleet!r} is "
+                          f"{fleet_kind(fleet) or 'of no kind (production rules)'}")
+        p = people.add(fleet, name, ["release"], key_line, tool=True)
+    except Refused as e:
+        try:
+            store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
+        except Refused:
+            pass
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, tool=name, roles=p["roles"], ssh_key=p["keys"][-1]["fingerprint"])
+    return p
+
+
+def tool_remove(fleet: str, name: str) -> dict:
+    what = "a build tool is taken off the list"
+    try:
+        p = people.remove(fleet, name, tool=True)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason, tool=name if store.good_unit_name(name) else "")
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, tool=name)
     return p
 
 

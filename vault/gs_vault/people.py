@@ -4,6 +4,10 @@
 service) and the person's own public SSH keys. Only the fleet owner's command at the host changes it
 (vaultctl person-add, person-roles, person-remove); no route does. Nothing here is secret.
 
+A build tool's release identity (Security-Model A4, 0.9) is an entry of the same list with `"tool": true`: the
+role release and nothing else, and only in a fleet of the kind development (vaultctl tool-add, tool-remove;
+the signer checks the kind again at each release). It proves a release as a person does, with its SSH key.
+
 A person proves a request with `ssh-keygen -Y sign -n theia-vault-<purpose>` (an agent or a hardware key
 works); the signer checks it with `ssh-keygen -Y verify` against the keys listed for that name.
 """
@@ -134,9 +138,17 @@ def _write(fleet: str, person: dict) -> None:
     store.write_atomic(d / f"{person['name']}.json", (json.dumps(person, indent=1, sort_keys=True) + "\n").encode())
 
 
-def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = False) -> dict:
+TOOL_ROLES = ["release"]
+
+
+def is_tool(person: dict | None) -> bool:
+    return bool(person and person.get("tool"))
+
+
+def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = False, tool: bool = False) -> dict:
     """A new person with their first key; or, with `another_key`, a further key of a person who is listed
-    (a hardware key and its spare), which changes nothing else of theirs."""
+    (a hardware key and its spare), which changes nothing else of theirs. With `tool`, a build tool's release
+    identity: the role release only (the caller has checked the fleet's kind)."""
     from . import certs                      # (certs imports nothing of this module)
     if not certs.well_formed(name):
         raise Refused("name: letters, digits, . _ - (max 63), no dot at the end and no empty label", 422)
@@ -153,9 +165,13 @@ def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = Fals
         raise Refused(f"this key is listed already, for {whose!r}: one key is one person's")
     person = get(fleet, name)
     entry = {"key": key, "fingerprint": fingerprint(key), "added": store.now().isoformat()}
+    if tool and (another_key or sorted(set(roles or ())) != TOOL_ROLES):
+        raise Refused("a build tool holds the role release and nothing else, with one key", 422)
     if another_key:
         if person is None:
             raise Refused(f"{name!r} is not listed: a further key is for a person who is", 404)
+        if is_tool(person):
+            raise Refused(f"{name!r} is a build tool: it has one key (tool-remove, then tool-add with the new one)")
         if roles:
             raise Refused("a further key changes no roles: leave --role out (vaultctl person-roles sets them)", 422)
         if len(person["keys"]) >= MAX_KEYS:
@@ -166,6 +182,8 @@ def add(fleet: str, name: str, roles, key_line: str, *, another_key: bool = Fals
             raise Refused(f"{name!r} is listed already: a further key is --another-key, other roles "
                           "vaultctl person-roles", 409)
         person = {"name": name, "roles": _roles(roles), "keys": [entry], "added": entry["added"]}
+        if tool:
+            person["tool"] = True
     _write(fleet, person)
     return person
 
@@ -174,17 +192,22 @@ def set_roles(fleet: str, name: str, roles) -> dict:
     person = get(fleet, name)
     if person is None:
         raise Refused(f"{name!r} is not listed", 404)
+    if is_tool(person):
+        raise Refused(f"{name!r} is a build tool: it holds the role release and nothing else")
     person["roles"] = _roles(roles)
     _write(fleet, person)
     return person
 
 
-def remove(fleet: str, name: str, key_fingerprint: str = "") -> dict:
+def remove(fleet: str, name: str, key_fingerprint: str = "", *, tool: bool = False) -> dict:
     """The person, or one of their keys. From then on that key obtains nothing; a certificate given before
-    lasts until it ends (at most 7 days) unless it is struck."""
+    lasts until it ends (at most 7 days) unless it is struck. With `tool`: a build tool, whole."""
     person = get(fleet, name)
     if person is None:
         raise Refused(f"{name!r} is not listed", 404)
+    if is_tool(person) != tool:
+        raise Refused(f"{name!r} is a build tool: vaultctl tool-remove" if is_tool(person) else
+                      f"{name!r} is a person, not a build tool: vaultctl person-remove")
     f = people_dir(fleet) / f"{name}.json"
     if key_fingerprint:
         keys = [k for k in person["keys"] if k["fingerprint"] != key_fingerprint]

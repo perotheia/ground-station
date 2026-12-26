@@ -34,7 +34,7 @@ stack joins. `docker compose` refuses to start until `.env` sets `MENDER_TOKEN`
 
 ```sh
 docker compose up -d --build gs-s3 gs-vault colony-api gs-api
-docker compose exec gs-vault vaultctl fleet-new main                  # once: the fleet, its CA and release key in the vault
+docker compose exec gs-vault vaultctl fleet-new main --kind production   # once: the fleet, its CA and release key in the vault
 docker compose exec gs-vault vaultctl web-cert main --ip <GS_BIND>    # the page's own certificate
 docker compose up -d --build                                          # + gs-web
 # UI on https://<GS_BIND>:8088  (GS_BIND defaults to 127.0.0.1), with an operator's certificate in the browser

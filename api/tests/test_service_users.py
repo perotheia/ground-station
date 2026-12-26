@@ -69,7 +69,7 @@ def a_vault_of_the_vaults_user(tmp_path):
     v = tmp_path / "security-vault"
     v.mkdir(mode=0o700)
     env = {**os.environ, "GS_VAULT_DIR": str(v), "PYTHONPATH": str(REPO / "vault")}
-    subprocess.run([sys.executable, "-m", "gs_vault.vaultctl", "fleet-new", "main"], env=env, check=True,
+    subprocess.run([sys.executable, "-m", "gs_vault.vaultctl", "fleet-new", "main", "--kind", "development"], env=env, check=True,
                    capture_output=True)
     tmp_path.chmod(0o755)
     run = ["run", "--rm", "--memory", "64m", "--network", "none", "-v", f"{v}:/security-vault", "--entrypoint", "sh"]

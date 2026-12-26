@@ -96,7 +96,11 @@ ENV
 #    container); then the page, which does not serve without a fleet's certificate.
 cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
 dc up -d --build gs-s3 gs-vault colony-api gs-api            # gs-api makes its buckets by itself
-dc exec gs-vault vaultctl fleet-new main                    # the fleet: its CA and its release key, made in the vault
+dc exec gs-vault vaultctl fleet-new main --kind production   # the fleet: its CA and its release key, made in the vault
+#    THE KIND is chosen here and never changes: production (people only sign its releases) or development
+#    (a build tool may also hold the role release, see BUILD TOOL below). A fleet made before kinds is given
+#    one once, `vaultctl fleet-kind main development|production`; until then production's rules apply to it
+#    and `vaultctl fleets` says so.
 dc exec gs-vault vaultctl web-cert main --ip $TS_IP         # the page's certificate; name every address it answers on
 #    gs-api's own certificate towards the boards' com: the first is made here, later it renews it itself
 dc exec -T gs-api python -m gs_api.hostpki csr main | dc exec -T gs-vault vaultctl cert main fleet-gs --role gs \
@@ -119,6 +123,16 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    other roles: ... person-roles main <name> --role operator --role release;  gone: ... person-remove main <name>
 #    A person who is operator AND release can sign an update and roll it out alone; whether one person holds
 #    both is the fleet owner's choice when they list them. A person listed only as release signs at this host.
+#    BUILD TOOL, a development fleet only (Security-Model A4): a machine that builds the fleet's images may have
+#    its builds signed without a person. Its owner makes an SSH key on that machine (ssh-keygen -t ed25519, the
+#    private file 0600, in no repository and no log) and sends you the .pub file; you list it:
+dc exec -T gs-vault vaultctl tool-add main <tool-name> --role release < <the-tool's-key>.pub
+#    The tool then signs as a person does (tools/release-sign.py with THEIA_PERSON=<tool-name> and
+#    THEIA_SSH_KEY=<its key>), and the log says "release tool <tool-name>". It holds the role release and
+#    nothing else, one key, no certificate. The vault refuses a tool in a production fleet (or one of no
+#    kind), and the signer checks the kind again at each release. Whoever takes over the build machine can
+#    have a development release signed (Security-Model U2): production boards trust nothing of a development
+#    fleet. A new key: tool-remove, then tool-add.  Gone: dc exec gs-vault vaultctl tool-remove main <tool-name>
 #    A person taken off the list gets no new certificate, but the one they hold lasts up to 7 days. When
 #    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and
 #      dc exec gs-vault vaultctl strike main <serial> --why "..."
