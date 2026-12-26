@@ -121,6 +121,12 @@ Every container has the rule to start again with the host; that a reboot brings 
   `POST /api/deployments/base {"rig","kind":"provision","ip","user","role":"master","runtime_version"}`: VPN join
   (per-rig key), Mender client + config, per-device certificate, verify key. Accept it: `POST /api/devices/connect`.
   Then `kind: orchestrate` installs the runtime; com serves mutual TLS with the device certificate.
+- **A fleet CA made before the signer wrote the key identifier:** `gs-api` says so in its log at its start. A tool
+  that checks certificates strictly (Python from 3.13 on) then refuses the page. The fleet owner, at the host:
+  `docker compose exec gs-api python -m gs_api.hostpki ca-key-id` writes the CA's certificate anew for the same
+  key, name and dates and keeps the former file; then the `web-cert` line again and `docker compose restart
+  gs-web`. Boards go on with their copy; people take the new file with their next renewal. It refuses a CA that
+  another authority signed, and a certificate that is not the key file's.
 - **Operator certificate** (the page, supervisor-gui, rtdb): a person's first one at the host (step 3 above); a
   renewal by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`.
   By the page a person gets only their own certificate again; a board's certificate is made by the provisioning,

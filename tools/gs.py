@@ -151,10 +151,20 @@ def _client(args) -> GS:
 
 def cmd_devices(g, _a):
     d = g.devices()
-    print(f"# {d['count']} device(s)  fleets={d['fleets']}")
-    for dev in d["devices"]:
-        print(f"  {str(dev['id'])[:12]}  fleet={dev['fleet']}  "
-              f"artifact={dev['artifact']}  health={dev.get('health') or '-'}")
+    devices = d.get("devices", [])
+    # the API's fast list (observed: false: the update server's state, the boards not looked at live) carries
+    # neither 'count' nor 'fleets'; they are counted here, in the shape the full answer has
+    fleets = d.get("fleets")
+    if fleets is None:
+        fleets = {}
+        for dev in devices:
+            if dev.get("fleet"):
+                fleets[dev["fleet"]] = fleets.get(dev["fleet"], 0) + 1
+    seen = "" if d.get("observed", True) else "  (the fast list: the boards were not looked at live)"
+    print(f"# {len(devices)} device(s)  fleets={fleets}{seen}")
+    for dev in devices:
+        print(f"  {str(dev.get('id'))[:12]}  fleet={dev.get('fleet')}  "
+              f"artifact={dev.get('artifact')}  health={dev.get('health') or '-'}")
 
 
 def cmd_apps(g, _a):

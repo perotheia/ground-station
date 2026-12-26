@@ -12,6 +12,13 @@ web-cert   the TLS certificate of the people's door (gs-web). The key is made he
            Run it again to renew (90 days); then `docker compose restart gs-web`.
 sign       a certificate of a host-only role (gs, station) for a request whose key was made elsewhere.
            The request is read from standard input; the certificate is written to standard output.
+ca-key-id  for a fleet CA made before the signer wrote the key identifier (gs-api says so at its start):
+           write the CA's certificate anew for the SAME key, name and dates, now naming its key. The former
+           file is kept beside it (ca.crt.before-key-id). Nothing that was signed changes; boards go on with
+           their copy; a client that checks strictly needs the new file. Afterwards make the page's
+           certificate again (web-cert) and restart gs-web, so that the page hands out the new CA file.
+
+    docker compose exec gs-api python -m gs_api.hostpki ca-key-id
 
 Nothing here listens, and nothing here is reachable through a port.
 """
@@ -90,7 +97,17 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("sign", help="a certificate of a host-only role for a request on standard input")
     s.add_argument("--role", required=True, choices=pki.HOST_ROLES)
     s.add_argument("--id", required=True, help="the certificate's name")
+    sub.add_parser("ca-key-id", help="write a fleet CA's certificate from before anew, naming its key")
     a = ap.parse_args(argv)
+    if a.cmd == "ca-key-id":
+        try:
+            new, former = pki.rewrite_ca_certificate()
+        except ValueError as e:
+            raise SystemExit(f"hostpki: {e}")
+        print(f"wrote {new} for the same key, name and dates; the former certificate is kept as {former}. "
+              "Now: web-cert again, restart gs-web; people and tools take the new CA file (GET /api/pki/ca).",
+              file=sys.stderr)
+        return 0
     if a.cmd == "web-cert":
         d = make_web_cert(a.name, a.ip)
         print(f"wrote {', '.join(WEB_FILES)} to {d} (names: {', '.join([WEB_NAME, 'gs.' + pki.FLEET_DNS] + a.name + a.ip)})",

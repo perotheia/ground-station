@@ -106,13 +106,78 @@ def _ca_certificate(key, name, not_before, not_after):
             .sign(key, hashes.SHA256()))
 
 
-def _load_ca():
-    """Load the fleet CA; create it on first use (ECDSA P-256, 10 years).
+CA_KEY_ID_NOTICE = ("the fleet CA's certificate names no key (it was made before the signer wrote the key "
+                    "identifier): a client that checks strictly, as Python does from 3.13 on, refuses the fleet's "
+                    "certificates. The fleet owner writes it anew at the host, for the same key, name and dates: "
+                    "docker compose exec gs-api python -m gs_api.hostpki ca-key-id")
 
-    A CA certificate from before the key identifiers is written anew once, for the SAME key, name and dates
-    (the former file is kept beside it as ca.crt.before-key-id). Nothing that was signed changes: every
-    certificate of the fleet verifies with either file, and a copy of the former file on a board or with a
-    person keeps working where it works today. A strict client needs the new file."""
+
+def ca_names_its_key() -> bool | None:
+    """Does the fleet CA's certificate carry its key identifier? None when there is no CA yet (nothing is made)."""
+    from cryptography import x509
+    d = os.environ.get("GS_PKI_DIR", "")
+    cf = Path(d) / "ca.crt" if d else None
+    if cf is None or not cf.exists():
+        return None
+    try:
+        x509.load_pem_x509_certificate(cf.read_bytes()).extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+        return True
+    except x509.ExtensionNotFound:
+        return False
+
+
+def say_ca_state() -> None:
+    """At the signer's start: say it when the CA's certificate is one from before. Nothing is changed here;
+    nothing of the CA changes but by the fleet owner at the host (security model, rule A9)."""
+    import logging
+    if ca_names_its_key() is False:
+        logging.getLogger("uvicorn.error").warning("fleet PKI: %s", CA_KEY_ID_NOTICE)
+
+
+def rewrite_ca_certificate() -> tuple[Path, Path]:
+    """THE HOST'S DEED (hostpki ca-key-id): write the CA's certificate anew for the SAME key, name and dates,
+    now naming its key. The former file is kept beside it. Nothing that was signed changes: every certificate
+    of the fleet verifies with either file, and a copy of the former file on a board or with a person keeps
+    working where it works today; a strict client needs the new file. Returns (new file, former file)."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+    if ca_names_its_key() is not False:
+        raise ValueError("the fleet CA's certificate names its key already, or there is no CA yet: nothing to do")
+    d = _dir()
+    kf, cf, former = d / "ca.key", d / "ca.crt", d / "ca.crt.before-key-id"
+    key = serialization.load_pem_private_key(kf.read_bytes(), password=None)
+    old = x509.load_pem_x509_certificate(cf.read_bytes())
+    # Only a root that is this station's own is written anew. A CA that another authority signed would become
+    # self-signed, and a certificate that is not ca.key's would be replaced by one for another key: in both
+    # cases every copy on a board would stop matching. Refuse, change nothing, and say which it is.
+    self_signed = old.issuer == old.subject
+    if self_signed:
+        try:
+            old.verify_directly_issued_by(old)
+        except Exception:  # noqa: BLE001  (a wrong signature, or a key type it cannot check)
+            self_signed = False
+    if not self_signed:
+        raise ValueError("the CA's certificate is not self-signed (another authority issued it, or its own "
+                         "signature does not verify): it is that authority's to write anew; nothing was changed")
+    same_key = (old.public_key().public_bytes(serialization.Encoding.DER,
+                                              serialization.PublicFormat.SubjectPublicKeyInfo)
+                == key.public_key().public_bytes(serialization.Encoding.DER,
+                                                 serialization.PublicFormat.SubjectPublicKeyInfo))
+    if not same_key:
+        raise ValueError("ca.crt is not the certificate of ca.key (the two files do not belong together): "
+                         "nothing was changed")
+    if not former.exists():
+        former.write_bytes(cf.read_bytes())
+    cert = _ca_certificate(key, old.subject, old.not_valid_before_utc, old.not_valid_after_utc)
+    tmp = d / "ca.crt.new"
+    tmp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    os.replace(tmp, cf)
+    return cf, former
+
+
+def _load_ca():
+    """Load the fleet CA; create it on first use (ECDSA P-256, 10 years). A CA that exists is loaded as it
+    is: its certificate is never changed here (see rewrite_ca_certificate, a deed at the host)."""
     from cryptography import x509
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -132,16 +197,6 @@ def _load_ca():
         cf.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     key = serialization.load_pem_private_key(kf.read_bytes(), password=None)
     cert = x509.load_pem_x509_certificate(cf.read_bytes())
-    try:
-        cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
-    except x509.ExtensionNotFound:
-        former = d / "ca.crt.before-key-id"
-        if not former.exists():
-            former.write_bytes(cf.read_bytes())
-        cert = _ca_certificate(key, cert.subject, cert.not_valid_before_utc, cert.not_valid_after_utc)
-        tmp = d / "ca.crt.new"
-        tmp.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
-        os.replace(tmp, cf)
     return key, cert
 
 

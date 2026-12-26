@@ -227,3 +227,23 @@ def test_the_page_refuses_the_tool_without_a_certificate_in_hand(tmp_path):
     r = _run_tool("alice", {"GS": "https://gs.example.test:8088", "GS_API_KEY": "the-hosts-key",
                             "THEIA_FLEET_DIR": str(tmp_path / "empty")}, tmp_path)
     assert r.returncode != 0 and "the first one is made at the ground station's host" in r.stderr
+
+
+# ── tools/gs.py devices, against the answers the API gives ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("answer, first_line", [
+    # recorded on a station with no device yet: the API's fast list, which carries neither count nor fleets
+    ({"devices": [], "observed": False}, "# 0 device(s)  fleets={}  (the fast list: the boards were not looked at live)"),
+    # the full answer (api/gs_api/routers/devices.py, list_devices with observe=true)
+    ({"devices": [{"id": "0123456789abcdef", "fleet": "f1", "artifact": "a-1", "health": "ok"}], "count": 1,
+      "fleets": {"f1": 1}, "cluster": {}}, "# 1 device(s)  fleets={'f1': 1}"),
+    ({"devices": [{"id": "0123456789abcdef", "fleet": "f1", "artifact": "a-1"},
+                  {"id": "fedcba9876543210", "fleet": "f1", "artifact": None}], "observed": False},
+     "# 2 device(s)  fleets={'f1': 2}  (the fast list: the boards were not looked at live)"),
+])
+def test_the_devices_command_reads_what_the_api_answers(no_door_env, capsys, answer, first_line):
+    import types
+    gs = _gs_tool()
+    gs.cmd_devices(types.SimpleNamespace(devices=lambda: answer), None)
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == first_line and len(out) == 1 + len(answer["devices"])

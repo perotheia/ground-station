@@ -321,10 +321,11 @@ def test_every_certificate_names_its_key_and_the_key_that_signed_it(signer):
         assert aki == ca_ski and ski != ca_ski
 
 
-def test_a_ca_from_before_is_written_anew_once_for_the_same_key(tmp_path, monkeypatch):
-    """A fleet whose CA certificate has no key identifier (made before this): the certificate is replaced by
-    one for the same key, name and dates; the former file is kept; what was signed before still verifies, and
-    what is signed after verifies with the former file too."""
+def test_a_ca_from_before_is_written_anew_only_by_the_hosts_deed(tmp_path, monkeypatch, caplog):
+    """A fleet whose CA certificate has no key identifier (made before this). The signer changes nothing of it
+    by itself: it signs as before and says at its start what to do. The host's command replaces the
+    certificate by one for the same key, name and dates and keeps the former file; what was signed before
+    still verifies, and what is signed after verifies with the former file too."""
     import datetime as dt
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -352,6 +353,23 @@ def test_a_ca_from_before_is_written_anew_once_for_the_same_key(tmp_path, monkey
                 .issuer_name(name).public_key(old_leaf_key.public_key()).serial_number(x509.random_serial_number())
                 .not_valid_before(now - dt.timedelta(days=1)).not_valid_after(now + dt.timedelta(days=30))
                 .sign(key, hashes.SHA256()))
+
+    from gs_api import hostpki
+    ca_file_before = (d / "ca.crt").read_bytes()
+    # the signer signs with the CA as it is, and touches nothing of it
+    pki.issue(pki.SignRequest(device_id="unit-0000", role="rig", csr_pem=_csr("unit-0000")))
+    assert pki.ca_names_its_key() is False
+    assert (d / "ca.crt").read_bytes() == ca_file_before and not (d / "ca.crt.before-key-id").exists()
+    # at its start it says so, with the command
+    import logging
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        pki.say_ca_state()
+    assert "hostpki ca-key-id" in caplog.text and (d / "ca.crt").read_bytes() == ca_file_before
+    # the fleet owner's deed at the host
+    assert hostpki.main(["ca-key-id"]) == 0
+    assert pki.ca_names_its_key() is True
+    with pytest.raises(SystemExit, match="nothing to do"):      # once: a second time there is nothing to do
+        hostpki.main(["ca-key-id"])
 
     new_leaf = x509.load_pem_x509_certificate(
         pki.issue(pki.SignRequest(device_id="unit-0001", role="rig", csr_pem=_csr("unit-0001")))["cert_pem"].encode())
@@ -383,3 +401,72 @@ def test_a_ca_from_before_is_written_anew_once_for_the_same_key(tmp_path, monkey
     pki.issue(pki.SignRequest(device_id="unit-0002", role="rig", csr_pem=_csr("unit-0002")))
     assert (d / "ca.crt").read_bytes() == again       # once, not at every load
     assert (d / "ca.key").read_bytes() == key_file_before      # the CA's key is not touched
+
+
+def _a_ca_from_before(d, *, issuer_key=None, issuer_cn=None, key_file_of=None):
+    """Write ca.key and a ca.crt without key identifier into d. issuer_*: signed by another authority.
+    key_file_of: ca.key holds this other key (the two files do not belong together)."""
+    import datetime as dt
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    d.mkdir(parents=True, exist_ok=True)
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "perotheia fleet CA")])
+    issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, issuer_cn)]) if issuer_cn else name
+    now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    crt = (x509.CertificateBuilder().subject_name(name).issuer_name(issuer).public_key(key.public_key())
+           .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(days=1))
+           .not_valid_after(now + dt.timedelta(days=300))
+           .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+           .sign(issuer_key or key, hashes.SHA256()))
+    (d / "ca.key").write_bytes((key_file_of or key).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    (d / "ca.crt").write_bytes(crt.public_bytes(serialization.Encoding.PEM))
+
+
+def _refused_and_untouched(d, monkeypatch, match: str) -> None:
+    from gs_api import hostpki
+    from gs_api.routers import pki
+    monkeypatch.setenv("GS_PKI_DIR", str(d))
+    before = {p.name: p.read_bytes() for p in d.iterdir()}
+    with pytest.raises(ValueError, match=match):
+        pki.rewrite_ca_certificate()
+    with pytest.raises(SystemExit, match=match):
+        hostpki.main(["ca-key-id"])
+    assert {p.name: p.read_bytes() for p in d.iterdir()} == before          # nothing changed, nothing added
+
+
+def test_a_ca_that_another_authority_signed_is_not_written_anew(tmp_path, monkeypatch):
+    """It would become self-signed, and no copy of it on a board would match any more."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    _a_ca_from_before(tmp_path / "ca", issuer_key=ec.generate_private_key(ec.SECP256R1()), issuer_cn="a company's root")
+    _refused_and_untouched(tmp_path / "ca", monkeypatch, "not self-signed")
+
+
+def test_a_ca_whose_own_signature_does_not_verify_is_not_written_anew(tmp_path, monkeypatch):
+    """Issuer and subject are the same name, but another key signed it."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    _a_ca_from_before(tmp_path / "ca", issuer_key=ec.generate_private_key(ec.SECP256R1()))
+    _refused_and_untouched(tmp_path / "ca", monkeypatch, "not self-signed")
+
+
+def test_a_certificate_that_is_not_the_key_files_is_not_written_anew(tmp_path, monkeypatch):
+    """ca.crt and ca.key do not belong together: a certificate for the other key would match no board's copy."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    _a_ca_from_before(tmp_path / "ca", key_file_of=ec.generate_private_key(ec.SECP256R1()))
+    _refused_and_untouched(tmp_path / "ca", monkeypatch, "not the certificate of ca.key")
+
+
+def test_a_station_without_a_ca_or_with_a_new_one_is_told_nothing(signer, tmp_path, caplog):
+    import logging
+    from gs_api.routers import pki
+    with caplog.at_level(logging.WARNING, logger="uvicorn.error"):
+        assert pki.ca_names_its_key() is None                       # no CA yet, and asking makes none
+        pki.say_ca_state()
+        assert not (tmp_path / "fleet-ca" / "ca.crt").exists()
+        _sign(signer, "unit-0001", "rig")                           # the first use makes it, conformant
+        assert pki.ca_names_its_key() is True
+        pki.say_ca_state()
+    assert "ca-key-id" not in caplog.text

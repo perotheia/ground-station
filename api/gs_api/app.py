@@ -41,6 +41,8 @@ async def _lifespan(_app: FastAPI):
     import threading
     threading.Thread(target=rigs.resume_followers, daemon=True, name="resume-followers").start()
     threading.Thread(target=_make_buckets, daemon=True, name="make-buckets").start()
+    from .routers import pki as _pki
+    _pki.say_ca_state()      # a CA certificate from before is said, with the host's command; never changed here
     yield
 
 
