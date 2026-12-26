@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import copy
 import inspect
+import json
 import re
 
 import pytest
@@ -51,7 +52,9 @@ CALLERS = {"a person of main": MAIN, "a person of second": SECOND, "the host": N
 
 
 class Server:
-    """The update server's client as fleet/fleet.py has it, in miniature: every change is a request."""
+    """The update server's client as fleet/fleet.py has it, in miniature: every change is a request, and so
+    is every read (`read` writes down which reads went out)."""
+    dep, art = "/deployments", "/artifacts"
 
     def __init__(self):
         self.sent: list[tuple[str, str]] = []
@@ -64,13 +67,62 @@ class Server:
     def _req(self, method, path, **_k):
         if method != "GET":
             self.sent.append((method, path))
+            return 200, b"[]", {}
+        self.read.append(path)
+        if path.startswith("/deployments/") and path.endswith("/devices"):
+            return 200, json.dumps([{"id": i, "status": "success"} for i in self.deps.get(path.split("/")[2], [])]).encode(), {}
         return 200, b"[]", {}
+
+    read: list = []
+
+    # reads, as the real client has them: each one a request
+    def deployment_status(self, dep_id):
+        self._req("GET", f"/deployments/{dep_id}")
+        return {"id": dep_id, "filter": {"terms": [{"attribute": "id", "value": self.deps.get(dep_id, [])}]}}
+
+    def deployment_statistics(self, dep_id):
+        self._req("GET", f"/deployments/{dep_id}/statistics")
+        return {"success": len(self.deps.get(dep_id, []))}
+
+    def deployment_device_log(self, dep_id, device_id):
+        self._req("GET", f"/deployments/{dep_id}/devices/{device_id}/log")
+        return f"the log of {device_id}"
+
+    def device_deployment_history(self, device_id):
+        self._req("GET", f"/deployments/devices/{device_id}/history")
+        return [{"id": "dep"}]
+
+    def get_tags(self, device_id):
+        self._req("GET", f"/inventory/{device_id}/tags")
+        return {"name": device_id}
+
+    def find_by_identity(self, ident):           # (a client may search its own way, not through auth_devices)
+        return next((copy.deepcopy(d) for d in self.auth if (d.get("identity_data") or {}).get("device_id") == ident), None)
+
+    def find_by_mac(self, mac):
+        return self.find_by_identity(mac)
+
+    def device_ids_in_group(self, group):
+        return [d["id"] for d in self.devices(group)]
+
+    def list_groups(self):
+        return ["group-a", "group-b"]
+
+    def list_artifacts(self):
+        self._req("GET", "/artifacts")
+        return [{"name": "an-update"}]
 
     def auth_devices(self):
         return copy.deepcopy(self.auth)
 
     def devices(self, group=None):
-        return [{"id": a["id"], "attributes": []} for a in self.auth]
+        rows = [{"id": a["id"], "attributes": [{"name": "group", "value": self.group_of(a["id"]), "scope": "system"}]}
+                for a in self.auth]
+        return [r for r in rows if group is None or r["attributes"][0]["value"] == group]
+
+    @staticmethod
+    def group_of(device_id):
+        return "group-b" if device_id == _id("car-b1") else "group-a"
 
     def deployment_devices(self, dep_id):
         return [{"id": i} for i in self.deps.get(dep_id, [])]
@@ -211,7 +263,88 @@ def test_a_change_that_no_bound_method_sends_is_not_sent(server):
             server._req("POST", "/deployments")
     assert server.sent == []
     with person(SECOND):
-        assert server._req("GET", "/deployments")[0] == 200          # reading the server is not a change
+        assert server._req("GET", "/deployments?per_page=100")[0] == 200     # the list of deployments: named, not bound
+        assert server._req("GET", "/artifacts/an-update")[0] == 200          # the catalog: the station's
+
+
+@pytest.mark.parametrize("who", CALLERS)
+def test_every_read_that_names_a_device_or_a_deployment_is_bound(server, who):
+    """theia's review of sec/G8: a person reads of a device or a deployment only what is a unit of their fleet,
+    whatever its state; the host reads all. For a person nothing of another fleet's goes out at all, but for
+    what tells whose a device is (the lists)."""
+    from gs_api import fleetbind
+    fleet = CALLERS[who]
+    reads = {"get_tags": lambda m, u: m.get_tags(_id(u)),
+             "device_deployment_history": lambda m, u: m.device_deployment_history(_id(u)),
+             "deployment_device_log": lambda m, u: m.deployment_device_log(f"dep-{u}", _id(u)),
+             "deployment_status": lambda m, u: m.deployment_status(f"dep-{u}"),
+             "deployment_statistics": lambda m, u: m.deployment_statistics(f"dep-{u}"),
+             "deployment_devices": lambda m, u: m.deployment_devices(f"dep-{u}"),
+             "a route reading a deployment's devices straight": lambda m, u: m._req("GET", f"/deployments/dep-{u}/devices")}
+    for read, do in reads.items():
+        for unit in [*UNITS, STRAY]:
+            theirs = fleet is None or UNITS.get(unit) == fleet
+            server.read.clear()
+            with person(fleet):
+                try:
+                    got = do(server, unit)
+                    went = True
+                except fleetbind.Refused as e:
+                    went = False
+                    assert e.status_code == 403
+            assert went == theirs, f"{who}: {read} of {unit}"
+            assert not [p for p in server.read if f"id-{unit}/" in p or p.endswith(f"id-{unit}") or f"/dep-{unit}/devices/" in p
+                        or p.endswith("/log") or p.endswith("/tags") or p.endswith("/history")] or theirs, (who, read, unit, server.read)
+            if went and read in ("deployment_devices",):
+                assert [r["id"] for r in got] == [_id(unit)]
+    # a deployment of the host's for two fleets: a person sees their own row of it, not the other's
+    server.deps["dep-both"] = [_id("car-a1"), _id("car-b1")]
+    with person(fleet):
+        rows = server.deployment_devices("dep-both")
+        raw = json.loads(server._req("GET", "/deployments/dep-both/devices")[1])
+    want = {None: ["car-a1", "car-b1"], MAIN: ["car-a1"], SECOND: ["car-b1"]}[fleet]
+    assert [r["id"].removeprefix("id-") for r in rows] == [r["id"].removeprefix("id-") for r in raw] == want
+    # found by name, groups: nothing that is not theirs
+    with person(fleet):
+        for unit in [*UNITS, STRAY]:
+            found = server.find_by_identity(unit)
+            assert (found is not None) == (fleet is None or UNITS.get(unit) == fleet), (who, unit)
+            assert (server.find_by_mac(unit) is not None) == (found is not None)
+        groups = server.list_groups()
+        in_a = server.device_ids_in_group("group-a")
+    assert groups == {None: ["group-a", "group-b"], MAIN: ["group-a"], SECOND: ["group-b"]}[fleet]
+    assert sorted(i.removeprefix("id-") for i in in_a) == sorted(
+        u for u in [*UNITS, STRAY, "mac-only"] if u != "car-b1" and (fleet is None or UNITS.get(u) == fleet))
+    # what a person reads that names no unit: the catalog
+    with person(fleet):
+        assert server.list_artifacts() == [{"name": "an-update"}]
+
+
+def test_a_read_that_no_bound_method_sends_is_not_sent_for_a_person(server):
+    from gs_api import fleetbind
+    for path in ("/inventory/id-car-a1/tags", "/deployments/devices/id-car-a1/history", "/devauth/id-car-a1",
+                 "/deployments/dep-car-a1", "/deployments/dep-car-a1/statistics", "/deployments/dep-car-a1/devices/id-car-a1/log",
+                 "/something-new"):
+        for fleet in (MAIN, SECOND):
+            server.read.clear()
+            with person(fleet), pytest.raises(fleetbind.Refused, match="read of the update server"):
+                server._req("GET", path)
+            assert server.read == []
+        with person(None):
+            assert server._req("GET", path)[0] == 200                  # the host reads what it reads
+
+
+def test_every_reading_method_of_the_real_client_is_bound_or_the_stations():
+    """Counted from the tree: each public method of fleet/fleet.py's Mender is bound (a change, a read that
+    names a device or a deployment, a list that is filtered) or is the station's own read. A read added later
+    fails here, and in the field its request is refused for a person until it is named."""
+    from gs_api import clients, fleetbind
+    bound = fleetbind.bound_mender(clients.Mender)
+    public = [n for n, _ in inspect.getmembers(clients.Mender, inspect.isfunction) if not n.startswith("_")]
+    assert len(public) >= 20, public
+    loose = [n for n in public if n not in vars(bound)]
+    assert not loose, f"methods of the update server's client that are not bound: {loose}"
+    assert set(fleetbind.STATION_READS) <= set(public)
 
 
 def test_every_changing_method_of_the_real_client_is_bound():
@@ -576,3 +709,24 @@ def test_a_revoked_unit_is_rejected_at_the_update_server_and_the_owner_is_told(r
 def test_the_api_starts_the_thread_that_follows_revoked_units():
     text = (REPO / "api" / "gs_api" / "app.py").read_text()
     assert "revoked.follow" in text and 'name="revoked-units"' in text
+
+
+def test_through_the_page_another_fleets_deployment_is_not_read(station, mender):
+    """The route theia named: GET /api/deployments/{dep}/devices and .../{device}/log of another fleet's
+    deployment, by a person of fleet B's page. Also when the host has read it before (the route's cache)."""
+    c, ids = station
+    r = c.post("/api/deployments/app", json={"artifact_name": "wc-0.1.0-trixie-arm64", "devices": [ids["car-a1"]]}, headers=KEY)
+    assert r.status_code == 201, r.text
+    dep = r.json()["id"]
+    with person(None):
+        mender.report(dep, ids["car-a1"], "failure", log="theia-swp: COMMIT FAILED")
+    assert c.get(f"/api/deployments/{dep}/devices", headers=KEY).json()["devices"][0]["id"] == ids["car-a1"]
+    assert c.get(f"/api/deployments/{dep}/outcome", headers=KEY).status_code == 200     # the host's read of an ended one: cached
+    for path in (f"/api/deployments/{dep}/devices", f"/api/deployments/{dep}/devices/{ids['car-a1']}/log", f"/api/deployments/{dep}",
+                 f"/api/deployments/{dep}/outcome"):
+        r = c.get(path, headers=_page(SECOND, "bea"))
+        assert r.status_code == 403 and "COMMIT FAILED" not in r.text and ids["car-a1"] not in r.text.replace(path, ""), (path, r.text)
+        r = c.get(path, headers=_page(MAIN))
+        assert r.status_code == 200, (path, r.text)
+    r = c.get(f"/api/deployments/{dep}/devices/{ids['car-b1']}/log", headers=_page(MAIN))
+    assert r.status_code == 403

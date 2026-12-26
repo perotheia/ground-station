@@ -25,6 +25,7 @@ when the vault has no fleet, there is no register to ask and no page to come thr
 from __future__ import annotations
 
 import functools
+import json
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -156,21 +157,126 @@ def _bound(fn):
     return wrapper
 
 
+# What a person may read of the update server without a unit of theirs being named: the station's catalog
+# (artifacts) and the list of deployments. Named, and nothing else: a read added later is shut for a person
+# until it is bound below or written here (theia's review of sec/G8).
+STATION_READS = ("list_artifacts",)
+NOT_BOUND_READS = ("the list of deployments (GET .../deployments?...): each row names no device",)
+
+
+def _ids_of_rows(rows) -> list[str]:
+    return [str(r.get("id")) for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and r.get("id")]
+
+
+def _target_ids(dep: dict) -> list[str]:
+    """The device ids a deployment was created for (its filter's `id $in` term), as the routes read them."""
+    for t in ((dep.get("filter") or {}).get("terms") or []) if isinstance(dep, dict) else []:
+        if t.get("attribute") == "id" and isinstance(t.get("value"), list):
+            return [str(v) for v in t["value"]]
+    return []
+
+
 def bound_mender(cls):
     """The update server's client, bound: every changing call asks `check` for the units it names, the lists
-    show a person their fleet's devices only, and a changing request that comes from no bound method is not
-    sent at all (so a method added later is shut until it is bound here)."""
+    show a person their fleet's devices only, a read that names a device or a deployment asks for a unit of
+    theirs, and a request that comes from no bound method is not sent: a change for nobody, a read for no
+    person (so a method added later is shut until it is bound here)."""
     class Bound(cls):
         def _units(self, ids) -> list[str | None]:
             known = {a.get("id"): (a.get("identity_data") or {}).get("device_id") for a in super().auth_devices()}
             return [known.get(i) for i in ids]
 
         def _req(self, method, path, *a, **k):
-            if method.upper() not in ("GET", "HEAD") and not getattr(_inside, "n", 0):
+            if getattr(_inside, "n", 0):
+                return super()._req(method, path, *a, **k)
+            if method.upper() not in ("GET", "HEAD"):
                 raise _noted(Refused("a change at the update server that is not bound to a fleet is not sent"))
-            return super()._req(method, path, *a, **k)
+            if CALLER.get() is None:
+                return super()._req(method, path, *a, **k)
+            # a person, by a route that reads the server straight: only what is named here
+            bare = path.split("?")[0].rstrip("/")
+            art, dep = getattr(self, "art", "\0"), getattr(self, "dep", "\0")
+            if bare == art or bare.startswith(art + "/") or bare == dep:
+                return super()._req(method, path, *a, **k)          # the catalog; the list of deployments
+            if bare.startswith(dep + "/") and bare.endswith("/devices") or bare.endswith("/devices/list"):
+                dep_id = bare[len(dep) + 1:].split("/")[0]
+                st, data, hdrs = super()._req(method, path, *a, **k)
+                if st != 200:
+                    return st, data, hdrs
+                rows = self._mine_of(dep_id, json.loads(data or b"[]"))
+                return st, json.dumps(rows).encode(), hdrs
+            raise _noted(Refused("a read of the update server that is not bound to a fleet is not sent for a person"))
+
+        def _mine_of(self, dep_id, rows) -> list:
+            """A deployment's rows that are this person's; refused when the deployment has none of theirs."""
+            ids = _ids_of_rows(rows)
+            unit = dict(zip(ids, self._units(ids)))
+            seen = mine(unit.values())
+            if ids and not seen:
+                raise _noted(Refused({f"deployment {dep_id}": NOT_YOURS}))
+            return [r for r in rows if unit.get(str(r.get("id"))) in seen]
+
+        def _dep_is_mine(self, dep_id) -> None:
+            """A deployment is a person's to read when a device of it (or one it was made for) is a unit of
+            theirs. None known yet: refused (closed when in doubt)."""
+            if CALLER.get() is None:
+                return
+            ids = _ids_of_rows(super().deployment_devices(dep_id)) or _target_ids(super().deployment_status(dep_id))
+            if not mine(u for u in self._units(ids) if u):
+                raise _noted(Refused({f"deployment {dep_id}": NOT_YOURS}))
+
+        # reads that name a deployment or a device
+        @_bound
+        def deployment_devices(self, dep_id, *a, **k):
+            rows = super().deployment_devices(dep_id, *a, **k)
+            return rows if CALLER.get() is None else self._mine_of(dep_id, rows)
+
+        @_bound
+        def deployment_status(self, dep_id, *a, **k):
+            self._dep_is_mine(dep_id)
+            return super().deployment_status(dep_id, *a, **k)
+
+        @_bound
+        def deployment_statistics(self, dep_id, *a, **k):
+            self._dep_is_mine(dep_id)
+            return super().deployment_statistics(dep_id, *a, **k)
+
+        @_bound
+        def deployment_device_log(self, dep_id, device_id, *a, **k):
+            if CALLER.get() is not None:
+                check(self._units([device_id]), serve=False)
+            return super().deployment_device_log(dep_id, device_id, *a, **k)
+
+        @_bound
+        def find_by_identity(self, ident, *a, **k):
+            d = super().find_by_identity(ident, *a, **k)
+            if d is None or CALLER.get() is None:
+                return d
+            return d if mine([(d.get("identity_data") or {}).get("device_id")]) else None
+
+        @_bound
+        def find_by_mac(self, mac, *a, **k):
+            return self.find_by_identity(mac)
+
+        @_bound
+        def device_ids_in_group(self, group, *a, **k):
+            return [d.get("id") for d in self.devices(group)]
+
+        @_bound
+        def list_groups(self, *a, **k):
+            groups = super().list_groups(*a, **k)
+            if CALLER.get() is None:
+                return groups
+            theirs = {a.get("value") for d in self.devices() for a in (d.get("attributes") or [])
+                      if isinstance(a, dict) and a.get("name") == "group"}
+            return [g for g in groups if g in theirs]
+
+        @_bound
+        def list_artifacts(self, *a, **k):              # the station's catalog: everybody's to read
+            return super().list_artifacts(*a, **k)
 
         # what a person sees
+        @_bound
         def auth_devices(self):
             rows = super().auth_devices()
             if CALLER.get() is None:
@@ -178,6 +284,7 @@ def bound_mender(cls):
             seen = mine((r.get("identity_data") or {}).get("device_id") for r in rows)
             return [r for r in rows if (r.get("identity_data") or {}).get("device_id") in seen]
 
+        @_bound
         def devices(self, *a, **k):
             rows = super().devices(*a, **k)
             if CALLER.get() is None:
@@ -220,16 +327,20 @@ def bound_mender(cls):
             station()
             return super().upload_artifact(*a, **k)
 
-    def note(name):
+    def note(name, reads=False):
         @_bound
         def method(self, device_id, *a, **k):
-            check(self._units([device_id]), serve=False)
+            if not reads or CALLER.get() is not None:
+                check(self._units([device_id]), serve=False)
             return getattr(super(Bound, self), name)(device_id, *a, **k)
         method.__name__ = name
         return method
     for name in ("set_tags", "assign_group", "remove_from_group", "decommission_device", "delete_auth_set", "purge_device"):
         if hasattr(cls, name):
             setattr(Bound, name, note(name))
+    for name in ("get_tags", "device_deployment_history"):        # reads that name one device
+        if hasattr(cls, name):
+            setattr(Bound, name, note(name, reads=True))
     Bound.__name__ = f"Bound{cls.__name__}"
     return Bound
 

@@ -259,7 +259,9 @@ def deployment_device_list(m, dep_id: str, dep_status: str | None = None) -> lis
     when it has asked, so the second of two devices may still be missing.
     A FAILED device with a log also gets `rolled_back_to` (the release theia-swp
     restored), `still_on` (it refused the update and never left that one) and `reason` (the last meaningful log lines, redacted), read once from its log."""
-    hit = _device_list_cache.get(dep_id)
+    from .. import fleetbind
+    person = fleetbind.CALLER.get() is not None       # a person reads through the bound client, never the cache:
+    hit = None if person else _device_list_cache.get(dep_id)     # the cache holds what the host read, every fleet's
     if hit is not None:
         return hit
     rows = m.deployment_devices(dep_id) or []
@@ -273,7 +275,7 @@ def deployment_device_list(m, dep_id: str, dep_status: str | None = None) -> lis
                 r["reason"] = failure_lines(log)
             except Exception:  # noqa: BLE001
                 complete = False          # read the log again next time
-    if dep_status in ("finished", "aborted") and complete and rows and all(
+    if not person and dep_status in ("finished", "aborted") and complete and rows and all(
             r.get("status") in _DEVICE_TERMINAL for r in rows):
         _device_list_cache[dep_id] = rows
     return rows
