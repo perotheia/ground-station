@@ -348,11 +348,14 @@ def test_a_run_that_stopped_half_way_is_made_anew_and_a_whole_folder_is_never_to
     left = (place / "a" / "release-spare.key").read_bytes()
     assert vaultctl.main(["spare-make", "a"]) == 0
     out = capsys.readouterr().out
-    assert _tree(place) == ["a", "a/made.json", "a/release-spare.key", "a/release-spare.pub"]
+    aside = [p for p in place.iterdir() if p.name.startswith("a.stopped-")]
+    assert len(aside) == 1 and (aside[0] / "release-spare.key").read_bytes() == left       # moved aside, not destroyed
+    assert _tree(place / "a") == ["made.json", "release-spare.key", "release-spare.pub"]
     assert (place / "a" / "release-spare.key").read_bytes() != left
     assert out == (place / "a" / "release-spare.pub").read_text() == signer.release_public_key("a")["spare_public_key_pem"]
     assert [r["what"] for r in store.log_lines("a")][-2:] == [
-        "the spare release key: a half-made folder from a run that stopped is made anew", "the spare release key"]
+        "the spare release key: a half-made folder from a run that stopped is moved aside and made anew",
+        "the spare release key"]
     # a folder without the note but with something else in it is not ours to remove
     signer.fleet_new("b")
     (place / "b").mkdir(mode=0o700)

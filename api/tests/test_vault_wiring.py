@@ -53,11 +53,14 @@ def test_a_certificate_is_of_the_fleet_that_the_page_named(api):
     cas = {f: x509.load_pem_x509_certificate(api.get(f"/api/pki/ca?fleet={f}", headers=KEY).json()["ca_pem"].encode())
            for f in ("main", "second")}
     assert cas["main"].subject != cas["second"].subject
-    body = {"device_id": "unit-7", "role": "rig", "csr_pem": _csr("unit-7")}
-    for fleet in ("main", "second"):
-        r = api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": fleet})
+    for fleet, unit in (("main", "unit-7"), ("second", "unit-8")):
+        r = api.post("/api/pki/sign", json={"device_id": unit, "role": "rig", "csr_pem": _csr(unit)},
+                     headers={**KEY, "X-GS-Fleet": fleet})
         assert r.status_code == 200, r.text
         x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas[fleet])
+    body = {"device_id": "unit-7", "role": "rig", "csr_pem": _csr("unit-7")}
+    r = api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": "second"})     # a unit is of ONE fleet (G8)
+    assert r.status_code == 403 and "another fleet" in r.json()["detail"]
     r = api.post("/api/pki/sign", json=body, headers=KEY)                # no fleet named: the station's first
     x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas["main"])
     assert api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": "nope"}).status_code == 404

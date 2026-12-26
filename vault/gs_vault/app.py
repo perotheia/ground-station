@@ -15,7 +15,7 @@ from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
-from . import certs, signer, store
+from . import certs, register, signer, store
 from .store import Refused
 
 log = logging.getLogger("uvicorn.error")
@@ -68,6 +68,16 @@ def ca(fleet: str = "") -> dict:
     return {"fleet": f, "ca_pem": certs.public_ca(f).public_bytes(certs.PEM).decode()}
 
 
+@app.get("/v1/units")
+def units(fleet: str = "") -> dict:
+    """The register: the units of one fleet, or of every fleet when none is named. Public things only (a
+    key's checksum, never a key). The API asks here before every call for a board."""
+    rows = register.units(store.good_fleet_name(fleet) if fleet else None)
+    if fleet:
+        store.fleet_dir(fleet)
+    return {"units": rows, "count": len(rows), "fleets": store.fleets(), "default": store.default_fleet()}
+
+
 @app.get("/v1/issued")
 def issued(fleet: str = "") -> dict:
     rows = signer.issued(_fleet(fleet))
@@ -96,6 +106,12 @@ class Signed(BaseModel):
     text: str               # the signed text, exactly as it was signed
     signature: str          # base64
     cert_pem: str           # the certificate whose key signed it
+
+
+@app.post("/v1/unit-followed")
+def unit_followed(req: Signed) -> dict:
+    """What the API did at the update server about a revoked unit; proved by the API's own certificate."""
+    return signer.unit_followed(_fleet(req.fleet), req.text.encode(), req.signature, req.cert_pem)
 
 
 @app.post("/v1/renew")

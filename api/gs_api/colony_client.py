@@ -142,4 +142,5 @@ class Colony:
 
 
 def colony_client(s) -> Colony:
-    return Colony(s.colony_api, s.colony_api_key)
+    from .fleetbind import bound_colony
+    return bound_colony(Colony)(s.colony_api, s.colony_api_key)

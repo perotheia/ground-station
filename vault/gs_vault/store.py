@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -136,14 +137,53 @@ def now() -> dt.datetime:
     return dt.datetime.now(dt.timezone.utc)
 
 
+UNKNOWN = "unknown"            # for whom a refusal is logged when the caller proved nothing
+UNKNOWN_LINES_A_MINUTE = 30    # so many refusals for such callers are written in a minute, each kind once
+_quiet: dict[str, dict] = {}
+_quiet_lock = threading.Lock()
+
+
+def _append(fleet: str, row: dict) -> None:
+    fd = os.open(fleet_dir(fleet) / "log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
+
+
+def _held_back(fleet: str, what: str, reason: str, is_unknown_refusal: bool) -> bool:
+    """A stranger can make the signer refuse as often as the page lets them ask, from as many addresses as
+    they have. So that this cannot fill the fleet's log: of the refusals for callers who proved NOTHING, each
+    kind (what was asked, the reason) is written once a minute and at most UNKNOWN_LINES_A_MINUTE lines in
+    all; the others are counted, and the count is one line when the minute is over. Nothing that was given,
+    and no refusal for a caller who proved who they are, is ever held back."""
+    minute, place = int(now().timestamp() // 60), str(fleet_dir(fleet))       # (by its place: a vault, a fleet)
+    with _quiet_lock:
+        q = _quiet.get(place)
+        if q is not None and q["minute"] != minute:
+            if q["more"]:
+                _append(fleet, {"time": now().isoformat(timespec="seconds"), "for": UNKNOWN, "result": "refused",
+                                "what": "more refusals for callers who proved nothing, not written one by one",
+                                "more": q["more"], "in_the_minute_from": dt.datetime.fromtimestamp(
+                                    q["minute"] * 60, dt.timezone.utc).isoformat(timespec="seconds")})
+            q = None
+            _quiet.pop(place, None)
+        if not is_unknown_refusal:
+            return False
+        if q is None:
+            q = _quiet[place] = {"minute": minute, "seen": set(), "more": 0}
+        if (what, reason) in q["seen"] or len(q["seen"]) >= UNKNOWN_LINES_A_MINUTE:
+            q["more"] += 1
+            return True
+        q["seen"].add((what, reason))
+        return False
+
+
 def log(fleet: str, what: str, for_whom: str, given: bool, reason: str = "", **more) -> dict:
     """One line of the fleet's log: what was asked, for whom, when, and whether it was given; a refusal with
     its reason. Appended, never rewritten."""
     row = {"time": now().isoformat(timespec="seconds"), "what": what, "for": for_whom,
            "result": "given" if given else "refused", **({"reason": reason} if reason else {}), **more}
-    fd = os.open(fleet_dir(fleet) / "log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(json.dumps(row, sort_keys=True) + "\n")
+    if not _held_back(fleet, what, reason, not given and for_whom == UNKNOWN):
+        _append(fleet, row)
     return row
 
 

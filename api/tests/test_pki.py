@@ -53,7 +53,8 @@ def _sign(c, device_id: str, role: str | None, headers=KEY):
 
 
 @pytest.mark.parametrize("role", ["operator", "service", "release"])
-@pytest.mark.parametrize("marks", [{}, {"X-GS-Door": "page", "X-GS-Caller": "alice"}, {"X-GS-Caller": "alice"}])
+@pytest.mark.parametrize("marks", [{}, {"X-GS-Door": "page", "X-GS-Fleet": "main", "X-GS-Caller": "alice"},
+                                   {"X-GS-Caller": "alice"}])
 def test_the_key_buys_no_persons_certificate_by_any_door(signer, role, marks, tmp_path):
     """Step 2, line 9, for people: `/api/pki/sign` with the key gives no person's certificate, at the host's
     door or by the page, for a new person or for one who is listed and holds a certificate."""

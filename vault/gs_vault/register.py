@@ -1,0 +1,111 @@
+"""The register of a fleet's units, and the list of struck certificates (security model I3; step 2, line 16).
+
+    <vault>/<fleet>/register/units/<unit>.json    unit, fleet, its public keys, vehicle, lifecycle, state
+    <vault>/<fleet>/register/struck               serials of certificates the fleet owner struck
+
+Only the signer writes it: when it gives a board's certificate, and by the fleet owner's commands at the host
+(`vaultctl unit-revoke`, `unit-restore`, `strike`). Everybody else reads it through the signer. The ground
+station serves a board only while its entry says `active`: the API asks before every call for a board, and
+the signer itself gives a revoked unit nothing and lets its certificate in nowhere.
+
+A unit is of ONE fleet: a name that is in one fleet's register is not entered into another's.
+"""
+from __future__ import annotations
+
+import re
+
+from . import store
+from .store import AT_THE_HOST, Refused
+
+STATES = ("active", "revoked")
+
+
+def units(fleet: str | None = None) -> list[dict]:
+    """The entries of one fleet, or of every fleet of the vault. Public things only."""
+    return [u for f in ([fleet] if fleet else store.fleets()) for u in store.units(f)]
+
+
+def fleet_of(unit: str) -> str | None:
+    """The fleet whose register has this unit, whatever its state."""
+    return next((f for f in store.fleets() if store.good_unit_name(unit) and store.unit(f, unit) is not None), None)
+
+
+def active(fleet: str, unit: str) -> None:
+    """Refuses unless the unit is in this fleet's register and active."""
+    entry = store.unit(fleet, unit)
+    if entry is None:
+        raise Refused(f"{unit!r} is not a unit in the register of the fleet {fleet!r}")
+    if entry.get("state") != "active":
+        raise Refused(f"the unit {unit!r} is revoked")
+
+
+def enter(fleet: str, unit: str, lifecycle: str, *, key_sha256: str, serial: str, not_after: str) -> dict:
+    """A board got a certificate of this fleet: its entry is made, or its key and certificate are written
+    anew. A revoked unit and a unit of another fleet get nothing; the caller asks `may_enter` first."""
+    old = store.unit(fleet, unit) or {}
+    entry = {"unit": unit, "fleet": fleet, "public_keys": {"certificate": key_sha256},
+             "certificate_serial": serial, "certificate_not_after": not_after,
+             "vehicle": old.get("vehicle"), "lifecycle": lifecycle, "state": "active",
+             "since": old.get("since") or store.now().isoformat(timespec="seconds")}
+    store.write_unit(fleet, entry)
+    return entry
+
+
+def may_enter(fleet: str, unit: str) -> None:
+    other = fleet_of(unit)
+    if other is not None and other != fleet:
+        raise Refused("this name is a unit of another fleet; a unit is of one fleet")
+    entry = store.unit(fleet, unit)
+    if entry is not None and entry.get("state") != "active":
+        raise Refused(f"the unit {unit!r} is revoked: it gets no certificate until the fleet owner restores it "
+                      f"(vaultctl unit-restore {fleet} {unit})")
+
+
+def _set_state(fleet: str, unit: str, state: str, what: str, why: str) -> dict:
+    try:
+        entry = store.unit(fleet, unit)
+        if entry is None:
+            raise Refused(f"{unit!r} is not a unit in the register of the fleet {fleet!r}", 404)
+        if entry.get("state") == state:
+            raise Refused(f"the unit {unit!r} is {state} already", 409)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason, unit=unit)
+        raise
+    entry = {**entry, "state": state, "state_since": store.now().isoformat(timespec="seconds"), "state_why": why[:200]}
+    entry.pop("update_server", None)                # what the update server did belongs to the state before
+    store.write_unit(fleet, entry)
+    store.log(fleet, what, AT_THE_HOST, True, unit=unit, **({"why": why[:200]} if why else {}))
+    return entry
+
+
+def revoke(fleet: str, unit: str, why: str = "") -> dict:
+    """The fleet owner's deed: from now on the ground station serves this board nothing, the signer gives it
+    nothing and lets its certificate in nowhere, and the API has it rejected at the update server."""
+    return _set_state(fleet, unit, "revoked", "a unit is revoked", why)
+
+
+def restore(fleet: str, unit: str, why: str = "") -> dict:
+    """The fleet owner's deed: the unit is active again. At the update server it stays rejected until a
+    person accepts it there again: the register does not do that by itself."""
+    return _set_state(fleet, unit, "active", "a unit is restored", why)
+
+
+def strike(fleet: str, serial: str, why: str = "") -> int:
+    """The fleet owner's deed: a certificate is struck by its serial number. From the next call on, the page
+    and the signer refuse it. The number is read as `struck` reads it; a line is only ever added."""
+    what = "a certificate is struck"
+    word = serial.strip().replace(":", "").lower().removeprefix("0x")
+    try:
+        if not re.fullmatch(r"[0-9a-f]{1,40}", word) or int(word, 16) == 0:
+            raise Refused("a certificate's serial number: hexadecimal, as `vaultctl log` and openssl show it", 422)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason)
+        raise
+    number = int(word, 16)
+    f = store.fleet_dir(fleet) / "register" / "struck"
+    words = " ".join(why.split())[:200]
+    line = f"{number:x}  {store.now().isoformat(timespec='seconds')}  {words}".rstrip() + "\n"
+    old = f.read_text() if f.exists() else ""
+    store.write_atomic(f, (old + ("" if not old or old.endswith("\n") else "\n") + line).encode())
+    store.log(fleet, what, AT_THE_HOST, True, serial=f"{number:x}", **({"why": words} if words else {}))
+    return number

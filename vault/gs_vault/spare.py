@@ -177,11 +177,14 @@ def make(fleet: str, emulated: bool = False) -> dict:
     made = store.now().isoformat(timespec="seconds")
     if d.exists():
         # A run that stopped before its end left a key that was never the fleet's: its public half did not
-        # reach the vault (checked above) and its folder has no made.json. It is removed and made anew.
-        for p in d.iterdir():
-            p.unlink()
-        store.log(fleet, what + ": a half-made folder from a run that stopped is made anew", AT_THE_HOST, True)
-    d.mkdir(mode=0o700, exist_ok=True)
+        # reach the vault (checked above) and its folder has no made.json.
+        # It is moved aside, not emptied: no key is ever destroyed by this command (theia).
+        aside = d.with_name(f"{d.name}.stopped-{store.now().strftime('%Y%m%dT%H%M%S')}")
+        d.rename(aside)
+        store.sync_dir(d.parent)
+        store.log(fleet, what + ": a half-made folder from a run that stopped is moved aside and made anew",
+                  AT_THE_HOST, True, aside=aside.name)
+    d.mkdir(mode=0o700)
     store.write_private(d / "release-spare.key", private)
     os.chmod(d / "release-spare.key", 0o400)
     store.write_atomic(d / "release-spare.pub", public, 0o644)

@@ -461,9 +461,9 @@ def set_verify_key(device_id: str, req: VerifyKeyRequest) -> dict:
     # but reported — a mirror failure means colony would fall back to the fleet key.
     mirror_ok = None
     if device_name:
-        from ..clients import PlaneClient
+        from ..clients import plane_client
         try:
-            pc = PlaneClient(s)
+            pc = plane_client(s)
             if pem:
                 pc.put_verify_key(device_name, pem)
             else:

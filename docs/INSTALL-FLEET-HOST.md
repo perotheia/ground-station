@@ -115,8 +115,24 @@ dc exec gs-vault vaultctl people main                # names, roles, the keys' f
 #    A person who is operator AND release can sign an update and roll it out alone; whether one person holds
 #    both is the fleet owner's choice when they list them. A person listed only as release signs at this host.
 #    A person taken off the list gets no new certificate, but the one they hold lasts up to 7 days. When
-#    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and a line with it in
-#    the fleet's list of struck certificates shuts the page to it at once.
+#    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and
+#      dc exec gs-vault vaultctl strike main <serial> --why "..."
+#    shuts the page and the signer to it from the next call on (`vaultctl struck main` lists them).
+#    THE REGISTER. Every board that got a certificate of the fleet is a unit in its register; a unit is of ONE
+#    fleet. The ground station serves a board only while its unit is active:
+#      dc exec gs-vault vaultctl units main
+#      dc exec gs-vault vaultctl unit-revoke main <unit> --why "..."     # and: unit-restore main <unit>
+#    A revoke holds from the next call on: the signer gives the unit nothing and lets its certificate in
+#    nowhere, the API deploys nothing to it (also not for the host's own tools), and within half a minute it is
+#    REJECTED at the update server; the command waits for that word and prints it. A restored unit stays
+#    rejected there until a person accepts it again. A board at the update server that is in NO register (one
+#    without a certificate of the fleet) is not served either; it can still be rejected and removed.
+#    BOUND TO THE FLEET. A person works by the page of their fleet and changes that fleet's units only; they
+#    do not see another fleet's boards. What the station keeps once for all fleets (the catalog, an artifact's
+#    upload, distributions, rollout plans, pins) is changed by a person of the station's FIRST fleet or at this
+#    host; so is bringing a new board in, until that becomes a station's command. Reading the catalog and the
+#    update server's list of deployments is not bound to a fleet.
+#    When the signer does not answer, the API serves nothing and the page lets nobody in.
 #    The person then gets their certificate THEMSELVES, on their own machine, and every next one the same way
 #    (7 days; the key of the certificate is made there and stays there):
 #      THEIA_FLEET=main THEIA_GS_CA=<the ca.crt they were given> GS=https://<this host in the fleet zone>:8088 \
@@ -139,7 +155,8 @@ sudo umount /mnt/spare                               # and the disk goes where t
 #    A disk-image FILE mounted as a disk counts as the disk the file lies on; a disk in memory or over a
 #    network, and a file the run cannot see (the image's file, from inside the container), cannot be told
 #    and is refused. If the run stops half-way (the disk full, pulled out), run it again: a folder without
-#    its last note (made.json) was never the fleet's spare and is made anew.
+#    its last note (made.json) was never the fleet's spare; it is moved aside (<fleet>.stopped-<time>) and
+#    the spare is made anew.
 #    A fleet whose spare is lost has ONE release key until a new one is given to every board (not built yet),
 #    and no command can know it: the fleet owner looks at the spare's disk when they look at the vault.
 #    THE DAY THE SPARE IS NEEDED the fleet owner signs an update with it, here, the disk mounted for that run.

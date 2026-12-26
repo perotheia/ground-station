@@ -113,7 +113,10 @@ def test_without_the_role_release_nothing_is_signed(rita, tmp_path):
     text, sig = release_request(rita["rita"], "a", "rita", m)
     with pytest.raises(Refused, match="not listed for 'rita'"):
         signer.release_signature("a", text, sig, m)
-    assert [r["result"] for r in store.log_lines("a") if r["what"] == "a release signature"] == ["refused"] * 5
+    # a line for each refusal of someone who proved who they are; of the three for callers who proved nothing,
+    # all of one kind in one minute, one line (the others are counted: vault/tests/test_register.py)
+    rows = [r for r in store.log_lines("a") if r["what"] == "a release signature"]
+    assert [(r["result"], r["for"]) for r in rows] == [("refused", "ada"), ("refused", "unknown"), ("refused", "rita")]
 
 
 def test_the_person_signs_this_manifest_for_this_update_once(rita):

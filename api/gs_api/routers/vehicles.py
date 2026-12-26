@@ -40,6 +40,8 @@ def _vehicle(vid: int) -> dict:
 
 def _target(v: dict, m) -> str:
     """com of the vehicle's first board: UCM runs there and nowhere else."""
+    from .. import fleetbind
+    fleetbind.check([b["name"] for b in v["boards"]], serve=True)     # every board of it: this caller's, and active
     if not v["first"]:
         raise HTTPException(status_code=409, detail=f"vehicle {v['id']}: {v['problem']}")
     dev = next((d for d in m.devices() if d.get("id") == v["first"]["mender_id"]), None)

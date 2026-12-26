@@ -21,7 +21,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
-from . import certs, people, store
+from . import certs, people, register, store
 from .store import AT_THE_HOST, Refused
 
 FRESH_S = 300          # a signed request is taken for five minutes
@@ -113,6 +113,8 @@ def check_certificate(fleet: str, cert_pem: str) -> tuple[x509.Certificate, dict
     role, name = certs.role_of(cert)
     if not role or not name:
         raise Refused("the certificate names no role")
+    if role == "rig":
+        register.active(fleet, name)                # a board's certificate holds only while its unit is active
     return cert, {"fleet": fleet, "name": name, "role": role, "serial": certs.serial_hex(cert)}
 
 
@@ -328,11 +330,38 @@ def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", c
         raise Refused("device_id: a reserved name of the fleet, made at the host only")
     if people.named_like(fleet, name) is not None:
         raise Refused("device_id: this is a listed person's name; a unit has a name of its own")
+    register.may_enter(fleet, name)                  # not a unit of another fleet, and not a revoked one
     out = certs.issue(fleet, name, role, csr_pem, days=int(os.environ.get("GS_PKI_DAYS", "90")))
+    register.enter(fleet, name, "enrolled", serial=out["serial"], not_after=out["not_after"], key_sha256=certs.key_checksum(
+        x509.load_pem_x509_certificate(out["cert_pem"].encode()).public_key()))
     store.log(fleet, "a board's certificate on the API's word (until sec/G4a)", f"{role} {name}, at the host's door",
               True, device_id=name, role=role, serial=out["serial"], not_before=out["not_before"],
               not_after=out["not_after"])
     return out
+
+
+FOLLOWED_PURPOSE = "unit-followed"
+UPDATE_SERVER_SAYS = ("rejected", "not known there", "failed")
+
+
+def unit_followed(fleet: str, text: bytes, signature_b64: str, cert_pem: str) -> dict:
+    """The ground station's API says what it did at the update server about a REVOKED unit (it has it
+    rejected there). The word is the API's own, proved by its certificate of the role gs for this fleet; it
+    is a note in the unit's entry and changes no state: `vaultctl unit-revoke` waits for it and prints it."""
+    cert, who, f = _proved_by_certificate(fleet, FOLLOWED_PURPOSE, text, signature_b64, cert_pem)
+    if who["role"] != "gs":
+        raise Refused("only the ground station's own certificate (role gs) says this")
+    unit, says = f.get("unit"), f.get("update_server")
+    if not isinstance(unit, str) or not store.good_unit_name(unit) or says not in UPDATE_SERVER_SAYS:
+        raise Refused(f"unit, and update_server: one of {', '.join(UPDATE_SERVER_SAYS)}", 422)
+    entry = store.unit(fleet, unit)
+    if entry is None or entry.get("state") != "revoked":
+        raise Refused("this is said of a revoked unit only")
+    detail = f.get("detail") if isinstance(f.get("detail"), str) else ""
+    entry["update_server"] = {"says": says, "time": store.now().isoformat(timespec="seconds"),
+                              **({"detail": " ".join(detail.split())[:200]} if detail else {})}
+    store.write_unit(fleet, entry)
+    return {"unit": unit, "update_server": entry["update_server"]}
 
 
 def issued(fleet: str, last: int = 500) -> list[dict]:

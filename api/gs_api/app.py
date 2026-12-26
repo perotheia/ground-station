@@ -59,13 +59,19 @@ async def _lifespan(_app: FastAPI):
     threading.Thread(target=rigs.resume_followers, daemon=True, name="resume-followers").start()
     threading.Thread(target=_make_buckets, daemon=True, name="make-buckets").start()
     threading.Thread(target=_say_vault_state, daemon=True, name="vault-state").start()
+    # a unit the fleet owner revoked is rejected at the update server (gs_api/revoked.py)
+    from . import revoked
+    threading.Thread(target=revoked.follow, daemon=True, name="revoked-units").start()
     yield
 
 
 def create_app() -> FastAPI:
     s = settings()
+    from fastapi import Depends
+    from . import fleetbind
     app = FastAPI(
         lifespan=_lifespan,
+        dependencies=[Depends(fleetbind.who)],      # before every route: for whom this call is (bound to the fleet)
         title="Theia Ground Station",
         version=__version__,
         description="Fleet operator backend — Mender OTA control + the Theia "
@@ -82,7 +88,12 @@ def create_app() -> FastAPI:
         if request.url.path != "/api/health" and request.method != "OPTIONS" \
                 and not key_ok(request.headers.get("x-gs-key")):
             return JSONResponse(status_code=401, content={"detail": "invalid or missing X-GS-Key"})
-        return await call_next(request)
+        request.state.fleet_refusal = note = {}
+        response = await call_next(request)
+        if note.get("refused") and response.status_code >= 400 and response.status_code != 403:
+            # the route ended in an error after a call was refused as not this caller's (fleetbind.py): say that
+            return JSONResponse(status_code=403, content={"detail": note["refused"]})
+        return response
 
     app.add_middleware(
         CORSMiddleware,

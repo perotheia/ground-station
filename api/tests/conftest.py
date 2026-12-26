@@ -334,6 +334,21 @@ class FakeColony:
         return GS_PUBKEY
 
 
+@pytest.fixture(autouse=True)
+def no_fleet_in_the_vault_yet(monkeypatch):
+    """The state before the move, for every test that brings no vault of its own (vaulthelp.a_vault puts the
+    signer's own application here instead): the signer answers that it has no fleet, so there is no register to
+    bind to, as on a station that was updated and not yet moved. Nothing else of the signer answers."""
+    from fastapi import HTTPException
+    from gs_api import vault_client
+
+    def transport(method, path, body=None, headers=None):
+        if method == "GET" and path.split("?")[0] == "/v1/units":
+            return 200, {"units": [], "count": 0, "fleets": [], "default": None}
+        raise HTTPException(status_code=503, detail=f"{vault_client.DOWN}: no signer in this test")
+    monkeypatch.setattr(vault_client, "transport", transport)
+
+
 @pytest.fixture
 def mender():
     return FakeMender.from_fixtures()

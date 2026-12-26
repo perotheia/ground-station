@@ -5,6 +5,9 @@
     docker compose exec -T gs-vault vaultctl cert FLEET --role gs|station NAME < request.csr > NAME.crt
     docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
     docker compose exec gs-vault vaultctl ca-key-id FLEET
+    docker compose exec gs-vault vaultctl units FLEET
+    docker compose exec gs-vault vaultctl unit-revoke FLEET UNIT --why "..."     (and unit-restore)
+    docker compose exec gs-vault vaultctl strike FLEET SERIAL --why "..."        (a certificate, by its serial)
     docker compose exec -T gs-vault vaultctl release-key FLEET > artifact-verify-key.pem     (the PUBLIC half)
     docker compose run --rm --no-deps -v /security-vault-spare:/security-vault-spare gs-vault \
         vaultctl spare-make FLEET        (once, with the spare's disk mounted; then the disk is put away)
@@ -35,12 +38,33 @@ import os
 import sys
 from pathlib import Path
 
-from . import people, signer, store
+from . import people, register, signer, store
 from .store import Refused
 
 
 def _web_dir() -> Path:
     return Path(os.environ.get("GS_WEB_TLS_DIR", "/run/gs-web-tls"))
+
+
+def _the_update_servers_word(fleet: str, unit: str, wait_s: int) -> str:
+    """After a revoke: the API has the unit rejected at the update server and says so to the signer, by a
+    request that its own certificate proves. This waits for that word. Without it the revoke stands all the
+    same; only the update server's part is then not known here."""
+    import time
+    end = time.time() + max(0, wait_s)
+    while True:
+        said = (store.unit(fleet, unit) or {}).get("update_server")
+        if said:
+            return {"rejected": "the update server: REJECTED there, it gets no update and no word any more.",
+                    "not known there": "the update server: the unit is not known there; nothing to reject.",
+                    }.get(said["says"], f"the update server: the API could NOT have it rejected "
+                                        f"({said.get('detail', 'no reason given')}); it tries again every minute. "
+                                        "Until then reject it there by hand.")
+        if time.time() >= end:
+            return ("the update server: no word from the API" + (f" within {wait_s} s" if wait_s else "") +
+                    ". It rejects a revoked unit there within a minute when it runs and has its own certificate "
+                    f"for this fleet; `vaultctl units {fleet}` shows its word when it came.")
+        time.sleep(1)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -77,6 +101,25 @@ def main(argv: list[str] | None = None) -> int:
                                                             "for trying things; the fleet is marked so")
     sub.add_parser("spare-sign", help="sign an update with the SPARE release key (its disk mounted for this run): "
                                       "the unsigned update on stdin, the signed one on stdout").add_argument("fleet")
+    sub.add_parser("units", help="the fleet's register: each unit, its state, its certificate's end").add_argument("fleet")
+    ur = sub.add_parser("unit-revoke", help="revoke a unit: the station serves it nothing from now on, and the "
+                                            "update server rejects it")
+    ur.add_argument("fleet")
+    ur.add_argument("unit")
+    ur.add_argument("--why", default="", help="a few words for the log")
+    ur.add_argument("--wait", type=int, default=90, help="seconds to wait for the API's word from the update "
+                                                         "server (default 90; 0: do not wait)")
+    us = sub.add_parser("unit-restore", help="a revoked unit is active again (accept it at the update server "
+                                             "yourself afterwards)")
+    us.add_argument("fleet")
+    us.add_argument("unit")
+    us.add_argument("--why", default="")
+    sk = sub.add_parser("strike", help="strike a certificate by its serial number: the page and the signer refuse "
+                                       "it from the next call on")
+    sk.add_argument("fleet")
+    sk.add_argument("serial")
+    sk.add_argument("--why", default="")
+    sub.add_parser("struck", help="the fleet's struck certificates").add_argument("fleet")
     lg = sub.add_parser("log", help="the fleet's log, newest last")
     lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
     m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
@@ -151,6 +194,28 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{s['artifact']} is signed with the SPARE release key of {a.fleet!r} (manifest sha256 "
                   f"{s['manifest_sha256']}, key sha256 {s['key_sha256'][:16]}...). Unmount the disk and put it away.",
                   file=sys.stderr)
+        elif a.cmd == "units":
+            for u in register.units(a.fleet):
+                print(json.dumps({k: u.get(k) for k in ("unit", "state", "lifecycle", "vehicle", "certificate_serial",
+                                                        "certificate_not_after", "state_since", "state_why",
+                                                        "update_server") if u.get(k) is not None}, sort_keys=True))
+        elif a.cmd == "unit-revoke":
+            register.revoke(a.fleet, a.unit, a.why)
+            print(f"the unit {a.unit!r} of the fleet {a.fleet!r} is revoked: the signer gives it nothing and lets its "
+                  "certificate in nowhere, and the ground station's own calls refuse it from now on.")
+            print(_the_update_servers_word(a.fleet, a.unit, a.wait))
+        elif a.cmd == "unit-restore":
+            register.restore(a.fleet, a.unit, a.why)
+            print(f"the unit {a.unit!r} of the fleet {a.fleet!r} is active again. At the update server it stays "
+                  "rejected until a person accepts it there again (the page, or tools/gs.py).")
+        elif a.cmd == "strike":
+            n = register.strike(a.fleet, a.serial, a.why)
+            print(f"the certificate {n:x} of the fleet {a.fleet!r} is struck: the page and the signer refuse it "
+                  "from the next call on. A strike is not taken back; the person or service gets a new certificate.")
+        elif a.cmd == "struck":
+            f = store.fleet_dir(a.fleet) / "register" / "struck"
+            sys.stdout.write(f.read_text() if f.exists() else "")
+            signer.struck(a.fleet)                    # a line that is no number is said here too
         elif a.cmd == "log":
             for r in store.log_lines(a.fleet, a.last):
                 print(json.dumps(r, sort_keys=True))

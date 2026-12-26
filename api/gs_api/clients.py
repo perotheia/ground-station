@@ -35,8 +35,10 @@ Mender = fleet.Mender  # the Management API client (urllib-only)
 def mender_client(s: Settings):
     """A configured Mender Management API client (from fleet.py)."""
     from .checks import guarded
-    return guarded(Mender)(s.mender_server, s.mender_token,
-                  insecure=s.mender_insecure, flavor=s.mender_flavor)
+    from .fleetbind import bound_mender
+    # outermost: bound to the fleet (the register); then the check that the artifact fits
+    return bound_mender(guarded(Mender))(s.mender_server, s.mender_token,
+                                         insecure=s.mender_insecure, flavor=s.mender_flavor)
 
 
 def _attr(dev: dict, name: str):
@@ -342,4 +344,5 @@ def split_error(rows: list[dict]) -> tuple[list[dict], dict]:
 
 
 def plane_client(s: Settings) -> PlaneClient:
-    return PlaneClient(s)
+    from .fleetbind import bound_store
+    return bound_store(PlaneClient)(s)

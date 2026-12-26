@@ -71,6 +71,8 @@ def revoke_key(key_id: str) -> None:
 
 def mint_rig_key_with_id(machine: str) -> tuple[str, str]:
     """mint_rig_key + the key's id (to revoke it when the provision does not start)."""
+    from . import fleetbind
+    fleetbind.check([machine], serve=True, new_ok=True)       # a key to join is for a unit this caller may bring in
     tok = _token()
     if not tok:
         raise RuntimeError("fleet VPN not configured (TS_API_TOKEN_FILE / TS_API_TOKEN)")

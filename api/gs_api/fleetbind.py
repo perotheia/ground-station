@@ -1,0 +1,321 @@
+"""Bound to the fleet (step 2, lines 16 and 17).
+
+A person reaches the API through the page of ONE fleet: the page's block asks the signer whose certificate was
+shown and tells the API the fleet and the name (web/fleet-server.conf.in). What that person changes is bound to
+that fleet: a unit of another fleet's register is not theirs to deploy to, accept, tag, reject or remove, and
+they do not see it in the lists. And for everybody, the host's own tools and the station's own threads
+included: the ground station SERVES a board only while its entry in the register says `active`.
+
+The binding is made where a change LEAVES the API, not route by route: the three clients below are the only
+ways to the update server, to colony and to the station's store, and each of their changing calls asks here
+first. A new route cannot forget it, because it has no other way out.
+
+    serve       a deployment, accepting a device, a provisioning or orchestrate run: the unit must be active
+                (a unit that is in no register yet may be BROUGHT IN: at the host, or by a person of the
+                station's first fleet, whose unit it becomes; until work item G4a makes this a station's command)
+    note        a tag, a group, a reject, a removal, calling a run off: bound to the caller's fleet; the state
+                does not matter (a revoked unit must still be rejected and removed)
+    station     what the station keeps once for all fleets (the catalog, distributions, rollout plans, pins,
+                an artifact's upload): a person of the station's first fleet, or the host
+
+The register is asked from the signer at every check (`GET /v1/units`), never remembered: a revoke holds from
+the next call on. When the signer does not answer, nothing is served (closed when in doubt). Before the move,
+when the vault has no fleet, there is no register to ask and no page to come through: the host's calls pass.
+"""
+from __future__ import annotations
+
+import functools
+import threading
+from contextvars import ContextVar
+from dataclasses import dataclass
+
+from fastapi import HTTPException, Request
+
+from . import vault_client
+
+
+@dataclass(frozen=True)
+class Caller:
+    fleet: str
+    name: str
+
+
+# The person a request came for, by the page. None: the host's door (the fleet owner's tools, colony's play)
+# or a thread of the station itself.
+CALLER: ContextVar[Caller | None] = ContextVar("gs_caller", default=None)
+NOT_YOURS = "not a unit of your fleet"
+NOT_SERVED = "in no fleet's register: the ground station does not serve it"
+STATION = ("this is kept once for the whole station (the catalog, a plan, a pin): a person of the station's first "
+           "fleet changes it, or the fleet owner at the host")
+
+
+class Refused(HTTPException):
+    """403, with a reason per unit."""
+
+    def __init__(self, why: dict[str, str] | str):
+        self.why = why if isinstance(why, dict) else {}
+        text = why if isinstance(why, str) else "; ".join(f"{u}: {w}" for u, w in sorted(why.items()))
+        super().__init__(status_code=403, detail=f"bound to the fleet: {text}")
+
+
+# A route that wraps every error of a client into its own answer (502 "create deployment: ...") would hide
+# that the call was REFUSED. So a refusal is also noted for the request, and the application answers 403 with
+# its words when the route ended in another error (app.py). An answer that is no error is left as it is.
+NOTED: ContextVar[dict | None] = ContextVar("gs_refusal", default=None)
+
+
+def _noted(e: "Refused") -> "Refused":
+    note = NOTED.get()
+    if note is not None:
+        note.setdefault("refused", e.detail)
+    return e
+
+
+async def who(request: Request) -> None:
+    """Runs before every route (app.py): who this call is for. The page's block names the fleet and the
+    person after the signer checked the certificate; these headers are set by nginx on every call it passes
+    and a caller's own are overwritten there."""
+    if request.headers.get("x-gs-door", "") == "page":
+        fleet = request.headers.get("x-gs-fleet", "")
+        if not fleet:
+            raise Refused("the page did not say for which fleet this call is")
+        CALLER.set(Caller(fleet, request.headers.get("x-gs-caller", "")))
+    else:
+        CALLER.set(None)
+    NOTED.set(getattr(request.state, "fleet_refusal", None))
+
+
+def register() -> dict | None:
+    """The register of every fleet, from the signer, now. None: the vault has no fleet (before the move)."""
+    r = vault_client.ask("GET", "/v1/units")
+    if not r.get("fleets"):
+        return None
+    return {"default": r.get("default"), "units": {u["unit"]: u for u in r["units"]}}
+
+
+def check(units, *, serve: bool, new_ok: bool = False) -> None:
+    """Refuses (403) unless every unit named may be touched by this caller in this way."""
+    reg = register()
+    if reg is None:
+        return
+    c, bad = CALLER.get(), {}
+    for u in units:
+        e = reg["units"].get(u) if u else None
+        name = u or "(a device without a name)"
+        if e is None:
+            if u and new_ok and (c is None or c.fleet == reg["default"]):
+                continue                               # (a device without a name is never a unit)
+            if c is not None:
+                bad[name] = NOT_YOURS
+            elif serve:
+                bad[name] = NOT_SERVED
+        elif c is not None and e.get("fleet") != c.fleet:
+            bad[name] = NOT_YOURS                      # (the same words as for no unit at all: it tells nothing)
+        elif serve and e.get("state") != "active":
+            bad[name] = "revoked: the ground station serves it nothing"
+    if bad:
+        raise _noted(Refused(bad))
+
+
+def station() -> None:
+    """For what the station keeps once for all fleets."""
+    c = CALLER.get()
+    if c is None:
+        return
+    reg = register()
+    if reg is not None and c.fleet != reg["default"]:
+        raise _noted(Refused(STATION))
+
+
+def mine(units) -> set[str]:
+    """Of these units, the ones this caller sees: all for the host; for a person, their fleet's."""
+    c = CALLER.get()
+    if c is None:
+        return set(units)
+    reg = register()
+    if reg is None:
+        return set()
+    return {u for u in units if u and (reg["units"].get(u) or {}).get("fleet") == c.fleet}
+
+
+# ── the update server (fleet/fleet.py's Mender client) ─────────────────────────────────────────────────────
+
+_inside = threading.local()
+
+
+def _bound(fn):
+    """A changing method that asked: its own requests to the server pass."""
+    @functools.wraps(fn)
+    def wrapper(self, *a, **k):
+        depth = getattr(_inside, "n", 0)
+        _inside.n = depth + 1
+        try:
+            return fn(self, *a, **k)
+        finally:
+            _inside.n = depth
+    return wrapper
+
+
+def bound_mender(cls):
+    """The update server's client, bound: every changing call asks `check` for the units it names, the lists
+    show a person their fleet's devices only, and a changing request that comes from no bound method is not
+    sent at all (so a method added later is shut until it is bound here)."""
+    class Bound(cls):
+        def _units(self, ids) -> list[str | None]:
+            known = {a.get("id"): (a.get("identity_data") or {}).get("device_id") for a in super().auth_devices()}
+            return [known.get(i) for i in ids]
+
+        def _req(self, method, path, *a, **k):
+            if method.upper() not in ("GET", "HEAD") and not getattr(_inside, "n", 0):
+                raise _noted(Refused("a change at the update server that is not bound to a fleet is not sent"))
+            return super()._req(method, path, *a, **k)
+
+        # what a person sees
+        def auth_devices(self):
+            rows = super().auth_devices()
+            if CALLER.get() is None:
+                return rows
+            seen = mine((r.get("identity_data") or {}).get("device_id") for r in rows)
+            return [r for r in rows if (r.get("identity_data") or {}).get("device_id") in seen]
+
+        def devices(self, *a, **k):
+            rows = super().devices(*a, **k)
+            if CALLER.get() is None:
+                return rows
+            ids = [r.get("id") for r in rows]
+            unit = dict(zip(ids, self._units(ids)))
+            seen = mine(unit.values())
+            return [r for r in rows if unit.get(r.get("id")) in seen]
+
+        # serve
+        @_bound
+        def create_deployment(self, name, artifact_name, devices, *a, **k):
+            check(self._units(list(devices)), serve=True)
+            return super().create_deployment(name, artifact_name, devices, *a, **k)
+
+        @_bound
+        def accept_device(self, device_id, *a, **k):
+            check(self._units([device_id]), serve=True)
+            return super().accept_device(device_id, *a, **k)
+
+        @_bound
+        def set_auth_status(self, device_id, auth_set_id, status, *a, **k):
+            check(self._units([device_id]), serve=status != "rejected")
+            return super().set_auth_status(device_id, auth_set_id, status, *a, **k)
+
+        @_bound
+        def preauthorize(self, identity_data, *a, **k):
+            check([(identity_data or {}).get("device_id")], serve=True, new_ok=True)
+            return super().preauthorize(identity_data, *a, **k)
+
+        # note
+        @_bound
+        def abort_deployment(self, dep_id, *a, **k):
+            check(self._units([d.get("id") for d in super().deployment_devices(dep_id)]), serve=False)
+            return super().abort_deployment(dep_id, *a, **k)
+
+        # the station's
+        @_bound
+        def upload_artifact(self, *a, **k):
+            station()
+            return super().upload_artifact(*a, **k)
+
+    def note(name):
+        @_bound
+        def method(self, device_id, *a, **k):
+            check(self._units([device_id]), serve=False)
+            return getattr(super(Bound, self), name)(device_id, *a, **k)
+        method.__name__ = name
+        return method
+    for name in ("set_tags", "assign_group", "remove_from_group", "decommission_device", "delete_auth_set", "purge_device"):
+        if hasattr(cls, name):
+            setattr(Bound, name, note(name))
+    Bound.__name__ = f"Bound{cls.__name__}"
+    return Bound
+
+
+# ── colony's controller ────────────────────────────────────────────────────────────────────────────────────
+
+def bound_colony(cls):
+    """colony's client, bound: a rig there is a unit here, by its name."""
+    class Bound(cls):
+        def _req(self, method, path, *a, **k):
+            if method.upper() not in ("GET", "HEAD") and not getattr(_inside, "n", 0):
+                station()            # a call that names no unit (an address to look at, a key to read): the first fleet's
+            return super()._req(method, path, *a, **k)
+
+        def rigs(self, *a, **k):
+            rows = super().rigs(*a, **k)
+            seen = mine(r.get("name") for r in rows if isinstance(r, dict))
+            return rows if CALLER.get() is None else [r for r in rows if isinstance(r, dict) and r.get("name") in seen]
+
+        def deployments(self, *a, **k):
+            rows = super().deployments(*a, **k)
+            seen = mine(r.get("rig") for r in rows if isinstance(r, dict))
+            return rows if CALLER.get() is None else [r for r in rows if isinstance(r, dict) and r.get("rig") in seen]
+
+        def _rig_of(self, did: str) -> str | None:
+            return next((r.get("rig") for r in super().deployments() if isinstance(r, dict) and r.get("id") == did), None)
+
+        def deployment(self, did, *a, **k):
+            if CALLER.get() is not None:
+                check([self._rig_of(did)], serve=False)
+            return super().deployment(did, *a, **k)
+
+        def log(self, did, *a, **k):
+            if CALLER.get() is not None:
+                check([self._rig_of(did)], serve=False)
+            return super().log(did, *a, **k)
+
+        @_bound
+        def create(self, rig, kind="orchestrate", *a, **k):
+            check([rig], serve=kind in ("provision", "orchestrate"), new_ok=kind == "provision")
+            return super().create(rig, kind, *a, **k)
+
+        @_bound
+        def abort(self, did, *a, **k):
+            check([self._rig_of(did)], serve=False)
+            return super().abort(did, *a, **k)
+
+        @_bound
+        def prune(self, rig=None, *a, **k):
+            if rig:
+                check([rig], serve=False)
+            else:
+                station()
+            return super().prune(rig, *a, **k)
+    Bound.__name__ = f"Bound{cls.__name__}"
+    return Bound
+
+
+# ── the station's store ────────────────────────────────────────────────────────────────────────────────────
+
+STORE_WRITES = ("save_distribution", "delete_distribution", "save_rollout", "delete_rollout", "set_pin", "delete_app",
+                "set_runtime_pin", "delete_runtime")
+STORE_UNIT_WRITES = ("put_verify_key", "delete_verify_key")       # a board's own key for updates: by the unit's name
+
+
+def bound_store(cls):
+    """The store's planes: what is kept once for the station is the first fleet's to change."""
+    class Bound(cls):
+        pass
+
+    def of_the_station(name):
+        def method(self, *a, **k):
+            station()
+            return getattr(super(Bound, self), name)(*a, **k)
+        return method
+
+    def of_a_unit(name):
+        def method(self, device, *a, **k):
+            check([device], serve=False)
+            return getattr(super(Bound, self), name)(device, *a, **k)
+        return method
+    for name in STORE_WRITES:
+        if hasattr(cls, name):
+            setattr(Bound, name, of_the_station(name))
+    for name in STORE_UNIT_WRITES:
+        if hasattr(cls, name):
+            setattr(Bound, name, of_a_unit(name))
+    Bound.__name__ = f"Bound{cls.__name__}"
+    return Bound
