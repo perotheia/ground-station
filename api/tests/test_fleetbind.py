@@ -29,7 +29,8 @@ def _id(unit: str) -> str:
 
 @pytest.fixture
 def register(tmp_path, monkeypatch):
-    a_vault(tmp_path, monkeypatch, fleets=(MAIN, SECOND))
+    # development fleets: what is tried here is the binding; a production fleet's signature rule: test_signed.py
+    a_vault(tmp_path, monkeypatch, fleets=(MAIN, SECOND), kind="development")
     from gs_vault import register as reg
     for unit, fleet in UNITS.items():
         reg.enter(fleet, unit, "enrolled", key_sha256="0" * 64, serial="1", not_after="2027-01-01T00:00:00+00:00")
@@ -835,3 +836,16 @@ def test_through_the_page_another_fleets_deployment_is_not_read(station, mender)
         assert r.status_code == 200, (path, r.text)
     r = c.get(f"/api/deployments/{dep}/devices/{ids['car-b1']}/log", headers=_page(MAIN))
     assert r.status_code == 403
+
+
+def test_a_production_fleets_refusal_of_an_unsigned_update_comes_through_the_rollout_as_it_is(station, mender, monkeypatch):
+    """The route does not make a 502 of the station's own refusal (ruling (a); the rule itself: test_signed.py).
+    A fleet's kind never changes; here the signer is said to call main production."""
+    from gs_api import signedcheck
+    c, ids = station
+    monkeypatch.setattr(signedcheck, "kinds", lambda: {MAIN: "production", SECOND: "development"})
+    r = _roll(c, KEY, [ids["car-a1"]])
+    assert r.status_code == 422 and "production fleet" in r.json()["detail"], r.text
+    assert mender.created_deployments == []
+    r = _roll(c, KEY, [ids["car-b1"]])                                 # control: second is still development
+    assert r.status_code == 201, r.text

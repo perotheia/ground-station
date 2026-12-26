@@ -343,6 +343,10 @@ def bound_mender(cls):
         def list_artifacts(self, *a, **k):              # the station's catalog: everybody's to read
             return super().list_artifacts(*a, **k)
 
+        @_bound
+        def artifact_head(self, *a, **k):               # an update file's first parts, for the signature's check
+            return super().artifact_head(*a, **k)
+
         # what a person sees
         @_bound
         def auth_devices(self):
@@ -365,7 +369,12 @@ def bound_mender(cls):
         # serve
         @_bound
         def create_deployment(self, name, artifact_name, devices, *a, **k):
-            check(self._units(list(devices)), serve=True)
+            units = self._units(list(devices))
+            check(units, serve=True)
+            reg = register()
+            if reg is not None:                          # (a vault without fleets: see check(), before the move)
+                from .signedcheck import refuse_unsigned
+                refuse_unsigned(self, artifact_name, {(reg["units"].get(u) or {}).get("fleet") for u in units if u})
             return super().create_deployment(name, artifact_name, devices, *a, **k)
 
         def _key_of_set(self, device_id, auth_set_id) -> str | None:

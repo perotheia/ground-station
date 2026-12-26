@@ -52,6 +52,7 @@ import ssl
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -109,6 +110,19 @@ class Mender:
             return e.code, e.read(), dict(e.headers)
 
     # ---- artifacts ----
+    def artifact_head(self, art_id: str, limit: int = 262144) -> bytes:
+        """The first bytes of an artifact's file, by the update server's own download link (a range, never the
+        whole file): its version, manifest, manifest.sig and header come first."""
+        st, body, _ = self._req("GET", f"{self.art}/{urllib.parse.quote(art_id, safe='')}/download")
+        if st != 200:
+            raise RuntimeError(f"artifact {art_id} download link: HTTP {st} {body[:200]!r}")
+        uri = json.loads(body)["uri"]
+        req = urllib.request.Request(uri, headers={"Range": f"bytes=0-{limit - 1}"})
+        with urllib.request.urlopen(req, context=self._ctx, timeout=60) as r:
+            if r.status not in (200, 206):
+                raise RuntimeError(f"artifact {art_id}: HTTP {r.status} from the update server's storage")
+            return r.read(limit)
+
     def upload_artifact(self, mender_file: Path, description: str = "") -> str:
         """POST a .mender as multipart/form-data. Returns the Location id."""
         boundary = f"----theia{uuid.uuid4().hex}"

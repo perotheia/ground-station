@@ -433,6 +433,8 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
     name = req.name or f"gs-ui:{req.artifact_name}:{'+'.join(names)}"[:100 - len(at) - 1] + ":" + at
     try:
         dep_id = m.create_deployment(name, req.artifact_name, ids)
+    except HTTPException:
+        raise                                            # the station's own refusal (fleet, signature): as it is
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"create deployment: {e}")
     return {"id": dep_id, "name": name, "artifact_name": req.artifact_name, "kind": art["kind"],

@@ -153,6 +153,26 @@ def release_signature(req: ReleaseRequest, x_gs_fleet: str = Header(default=""))
     return signer.release_signature(_fleet(x_gs_fleet), req.text.encode(), req.signature, manifest, header, version)
 
 
+class ArtifactCheckRequest(BaseModel):
+    fleet: str = Field(max_length=64)
+    artifact: str = Field(max_length=256)                    # the name the update server lists
+    version: str = Field(max_length=8192)                    # the file's first parts, base64, as they are in it
+    manifest: str = Field(max_length=90000)
+    manifest_sig: str = Field(default="", max_length=8192)   # "": the file carries no signature
+    header: str = Field(max_length=90000)
+
+
+@app.post("/v1/artifact-check")
+def artifact_check(req: ArtifactCheckRequest) -> dict:
+    """Does this update file's head hold with the fleet's release key or its spare? The station asks before it
+    creates a deployment for a fleet that is not of kind development. Public keys only; nothing is signed."""
+    try:
+        parts = [base64.b64decode(x, validate=True) for x in (req.version, req.manifest, req.manifest_sig, req.header)]
+    except (binascii.Error, ValueError):
+        raise Refused("version, manifest, manifest_sig, header: base64", 422) from None
+    return signer.artifact_signed(_fleet(req.fleet), req.artifact, *parts)
+
+
 @app.get("/v1/release-key")
 def release_key(fleet: str = "") -> dict:
     return signer.release_public_key(_fleet(fleet))

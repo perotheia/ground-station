@@ -362,6 +362,38 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, 
     return {**public, "artifact": artifact, "manifest_sha256": want, "signature": sig.decode().strip()}
 
 
+MAX_SIGNATURE = 4096                            # manifest.sig: base64 of an RSA-4096 or ECDSA signature
+
+
+def artifact_signed(fleet: str, artifact: str, version: bytes, manifest: bytes, manifest_sig: bytes,
+                    header: bytes) -> dict:
+    """Is this update file signed by the fleet's release key, or by its spare? Asked by the station before it
+    creates a deployment for a unit of a fleet that is not of kind development (revisor's ruling (a), 26 Dec).
+    Given the head of the file only (version, manifest, manifest.sig, header.tar.gz): the signature covers the
+    manifest, the manifest lists the checksum of every other part, and the unit checks its payload against it.
+    The version and the header must be the manifest's own, and the header must name the update the update
+    server lists (`artifact`). The answer says so; nothing is signed, written or logged here."""
+    a_manifest(manifest)
+    the_listed_part(manifest, "version", version, MAX_VERSION)
+    real = the_headers_name(manifest, header)
+    if real != artifact:
+        raise Refused(f"the update file names itself {real!r}; the update server lists it as {artifact!r}", 422)
+    if len(manifest_sig) > MAX_SIGNATURE:
+        raise Refused(f"manifest.sig: at most {MAX_SIGNATURE} bytes", 413)
+    public = release_public_key(fleet)
+    by = ""
+    if manifest_sig:
+        for who, pem in (("release", public["public_key_pem"]), ("spare", public["spare_public_key_pem"])):
+            if not pem:
+                continue
+            ecdsa = isinstance(serialization.load_pem_public_key(pem.encode()), ec.EllipticCurvePublicKey)
+            if mender.holds(pem.encode(), manifest, manifest_sig, ecdsa):
+                by = who
+                break
+    return {"fleet": fleet, "kind": fleet_kind(fleet), "artifact": artifact, "signed": bool(manifest_sig),
+            "holds": bool(by), "by": by, "manifest_sha256": hashlib.sha256(manifest).hexdigest()}
+
+
 # ---- provisioning is a station's deed --------------------------------------------------------------------
 #
 # A board gets its certificate for a STATION's signed run and for nothing else: no key, no door and no
