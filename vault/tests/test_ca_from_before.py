@@ -161,4 +161,5 @@ def test_a_station_with_a_new_ca_is_told_nothing(vault, caplog):
         assert list(vault.iterdir()) == []
         signer.fleet_new("main")
         asyncio.run(start())
-    assert caplog.text == ""
+    # nothing about its CA; that nobody is listed yet is said until the first person is
+    assert [r.getMessage().split(":")[1].split(",")[0].strip() for r in caplog.records] == ["nobody is listed for this fleet"]

@@ -138,7 +138,8 @@ def test_the_pages_certificate_is_not_made_for_a_bad_name_or_address(vault, tmp_
 def test_what_is_shown_of_a_fleet_is_public(vault):
     signer.fleet_new("a")
     s = signer.fleets_state()
-    assert [x["fleet"] for x in s] == ["a"] and s[0]["notices"] == [] and s[0]["spare"] == "none"
+    assert [x["fleet"] for x in s] == ["a"] and s[0]["spare"] == "none" and s[0]["people"] == 0
+    assert s[0]["notices"] == [signer.NO_PEOPLE.replace("FLEET", "a")]        # until the first person is listed
     assert "PRIVATE" not in repr(s)
 
 
@@ -153,7 +154,7 @@ def test_a_ca_from_before_without_a_key_identifier_is_said_and_written_anew_only
     (vault / "a/ca/ca.crt").write_bytes(old.public_bytes(certs.PEM))
     before = (vault / "a/ca/ca.crt").read_bytes()
     s = signer.fleet_state("a")
-    assert not s["ca_names_its_key"] and "vaultctl ca-key-id a" in s["notices"][0]
+    assert not s["ca_names_its_key"] and "vaultctl ca-key-id a" in " ".join(s["notices"])
     assert (vault / "a/ca/ca.crt").read_bytes() == before             # showing changes nothing
     assert "anew for the same key" in signer.ca_key_id("a")
     new = certs.public_ca("a")

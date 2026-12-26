@@ -5,6 +5,11 @@
     docker compose exec -T gs-vault vaultctl cert FLEET --role gs|station NAME < request.csr > NAME.crt
     docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
     docker compose exec gs-vault vaultctl ca-key-id FLEET
+    docker compose exec gs-vault vaultctl people FLEET
+    docker compose exec -T gs-vault vaultctl person-add FLEET NAME --role operator [--role release] < their-key.pub
+    docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
+    docker compose exec gs-vault vaultctl person-roles FLEET NAME --role operator [--role ...]
+    docker compose exec gs-vault vaultctl person-remove FLEET NAME [--key SHA256:...]
     docker compose exec gs-vault vaultctl log FLEET
 
 The move of a station's keys from before (docs/INSTALL-FLEET-HOST.md, "The move into the vault"); the old
@@ -24,7 +29,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import signer, store
+from . import people, signer, store
 from .store import Refused
 
 
@@ -45,6 +50,16 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--ip", action="append", default=[], help="a further address the page is reached by")
     sub.add_parser("ca-key-id", help="write a CA certificate from before anew so that it names its key "
                                      "(same key, name and dates)").add_argument("fleet")
+    sub.add_parser("people", help="the people of a fleet: names, roles, the keys' fingerprints").add_argument("fleet")
+    pa = sub.add_parser("person-add", help="list a person with their public SSH key (on stdin), or a further key")
+    pa.add_argument("fleet"), pa.add_argument("name")
+    pa.add_argument("--role", action="append", default=[], choices=people.ROLES)
+    pa.add_argument("--another-key", action="store_true", help="a further key of a person who is listed")
+    pr = sub.add_parser("person-roles", help="set the roles of a person who is listed")
+    pr.add_argument("fleet"), pr.add_argument("name")
+    pr.add_argument("--role", action="append", default=[], choices=people.ROLES, required=True)
+    pd = sub.add_parser("person-remove", help="take a person, or one of their keys, off the list")
+    pd.add_argument("fleet"), pd.add_argument("name"), pd.add_argument("--key", default="", help="one key's fingerprint")
     lg = sub.add_parser("log", help="the fleet's log, newest last")
     lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
     m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
@@ -74,6 +89,21 @@ def main(argv: list[str] | None = None) -> int:
             print(f"wrote web.key, web.crt, ca.crt to {d}; restart the page (gs-web) to take them")
         elif a.cmd == "ca-key-id":
             print("vaultctl: " + signer.ca_key_id(a.fleet))
+        elif a.cmd == "people":
+            for p in people.everyone(a.fleet):
+                print(json.dumps({"name": p["name"], "roles": p["roles"], "added": p["added"],
+                                  "keys": [k["fingerprint"] for k in p["keys"]]}, sort_keys=True))
+        elif a.cmd == "person-add":
+            p = signer.person_add(a.fleet, a.name, a.role, sys.stdin.read(), a.another_key)
+            print(f"{p['name']!r} is listed for the fleet {a.fleet!r}: roles {', '.join(p['roles'])}; "
+                  f"{len(p['keys'])} key(s), the new one {p['keys'][-1]['fingerprint']}")
+        elif a.cmd == "person-roles":
+            p = signer.person_roles(a.fleet, a.name, a.role)
+            print(f"{p['name']!r}: roles {', '.join(p['roles'])}. A certificate given before keeps its role until it ends.")
+        elif a.cmd == "person-remove":
+            signer.person_remove(a.fleet, a.name, a.key)
+            print(f"{a.name!r}: " + ("that key obtains nothing any more." if a.key else "off the list.") +
+                  " A certificate given before lasts until it ends (at most 7 days); to end it sooner, strike its serial.")
         elif a.cmd == "log":
             for r in store.log_lines(a.fleet, a.last):
                 print(json.dumps(r, sort_keys=True))

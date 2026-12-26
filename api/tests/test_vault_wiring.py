@@ -53,15 +53,14 @@ def test_a_certificate_is_of_the_fleet_that_the_page_named(api):
     cas = {f: x509.load_pem_x509_certificate(api.get(f"/api/pki/ca?fleet={f}", headers=KEY).json()["ca_pem"].encode())
            for f in ("main", "second")}
     assert cas["main"].subject != cas["second"].subject
-    body = {"device_id": "ada", "role": "operator", "csr_pem": _csr("ada")}
-    by_page = {**KEY, "X-GS-Door": "page", "X-GS-Caller": "ada"}
+    body = {"device_id": "unit-7", "role": "rig", "csr_pem": _csr("unit-7")}
     for fleet in ("main", "second"):
-        r = api.post("/api/pki/sign", json=body, headers={**by_page, "X-GS-Fleet": fleet})
+        r = api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": fleet})
         assert r.status_code == 200, r.text
         x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas[fleet])
-    r = api.post("/api/pki/sign", json=body, headers=by_page)            # no fleet named: the station's first
+    r = api.post("/api/pki/sign", json=body, headers=KEY)                # no fleet named: the station's first
     x509.load_pem_x509_certificate(r.json()["cert_pem"].encode()).verify_directly_issued_by(cas["main"])
-    assert api.post("/api/pki/sign", json=body, headers={**by_page, "X-GS-Fleet": "nope"}).status_code == 404
+    assert api.post("/api/pki/sign", json=body, headers={**KEY, "X-GS-Fleet": "nope"}).status_code == 404
 
 
 def test_the_signer_is_asked_with_the_api_key_for_the_relay_and_for_nothing_else(api, monkeypatch):
@@ -90,12 +89,14 @@ def test_the_signer_is_asked_with_the_api_key_for_the_relay_and_for_nothing_else
 def test_the_fleets_state_is_shown_with_what_the_owner_has_to_do(api, tmp_path):
     assert api.get("/api/pki/fleets").status_code == 401
     got = api.get("/api/pki/fleets", headers=KEY).json()["fleets"]
-    assert [(f["fleet"], f["default"], f["notices"]) for f in got] == [("main", True, []), ("second", False, [])]
+    nobody = "nobody is listed for this fleet"                 # said until the fleet owner lists the first person
+    assert [(f["fleet"], f["default"], [n.split(",")[0] for n in f["notices"]]) for f in got] == [
+        ("main", True, [nobody]), ("second", False, [nobody])]
     assert all(f["ca_not_after"].startswith("9999-12-31") for f in got)
     state = tmp_path / "security-vault/second/state.json"
     state.write_text(json.dumps({"keys_in_two_places": True}))
     second = api.get("/api/pki/fleets", headers=KEY).json()["fleets"][1]
-    assert second["keys_in_two_places"] and "finish the move (vaultctl move-in second --finish)" in second["notices"][0]
+    assert second["keys_in_two_places"] and "finish the move (vaultctl move-in second --finish)" in " ".join(second["notices"])
 
 
 def test_at_its_start_the_api_says_what_the_signer_says(api, tmp_path, caplog):

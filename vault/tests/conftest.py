@@ -51,6 +51,35 @@ def signed(key, purpose: str, fleet: str, **fields) -> tuple[bytes, str]:
     return text, base64.b64encode(key.sign(text, ec.ECDSA(hashes.SHA256()))).decode()
 
 
+def ssh_key(folder: Path, name: str = "key", kind: str = "ed25519") -> tuple[Path, str]:
+    """A person's SSH key made for this test: the private file and the public line."""
+    import subprocess
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / name
+    bits = {"rsa": ["-b", "3072"], "rsa2048": ["-b", "2048"], "ecdsa": ["-b", "256"]}.get(kind, [])
+    subprocess.run(["ssh-keygen", "-q", "-t", {"rsa2048": "rsa"}.get(kind, kind), *bits, "-N", "", "-C", "someone@a-machine",
+                    "-f", str(f)], check=True, capture_output=True)
+    return f, f.with_suffix(".pub").read_text()
+
+
+def ssh_sign(keyfile: Path, purpose: str, text: bytes) -> str:
+    """What `ssh-keygen -Y sign -n theia-vault-<purpose>` writes for this text."""
+    import subprocess
+    r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(keyfile), "-n", f"theia-vault-{purpose}"], input=text,
+                       capture_output=True, check=True)
+    return r.stdout.decode()
+
+
+def person_request(keyfile: Path, fleet: str, name: str, *, purpose: str = "person-certificate", key=None,
+                   **fields) -> tuple[bytes, str, object]:
+    """A person's signed request for their certificate: the text, the SSH signature, the new certificate's key."""
+    key, csr = csr_for(name, key)
+    body = {"purpose": purpose, "fleet": fleet, "time": int(time.time()), "nonce": secrets.token_urlsafe(18),
+            "name": name, "csr_pem": csr, **fields}
+    text = json.dumps({k: v for k, v in body.items() if v is not None}).encode()
+    return text, ssh_sign(keyfile, purpose, text), key
+
+
 def old_station(folder: Path, ca_name: str = "perotheia fleet CA", release: bool = True) -> dict:
     """The files of a station from before the vault: a CA and a release key at their old places."""
     import datetime as dt

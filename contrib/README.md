@@ -13,7 +13,7 @@ the ground station's own host, with the key from the file `GS_API_KEY_FILE` name
 
 ```sh
 pip install fastmcp
-tools/operator-cert.sh <name>          # once: the certificate (the first one is made at the ground station's host)
+THEIA_FLEET=<fleet> GS=https://<gs-host>:8088 tools/operator-cert.sh <name>   # every 7 days: your certificate, proved with your listed SSH key
 GS_API=https://<gs-host>:8088 python contrib/mcp_gs.py                     # GS_API defaults to https://localhost:8088
 GS_API=http://127.0.0.1:8090 GS_API_KEY_FILE=<file> python contrib/mcp_gs.py   # at the ground station's host only
 ```

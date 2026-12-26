@@ -4,12 +4,14 @@ One directory (`~/fleet`), two compose projects (`fleet-mender`, `fleet-gs`), ev
 generated on the host into `~/fleet/secrets` (0700), nothing in git. Remove it all with the last section.
 
 **The ground station's two doors:** the page (`gs-web`, `GS_BIND:8088`) speaks TLS and passes nothing, page or
-call, without a verified certificate of the fleet with the role `operator` (`web/nginx.conf.template`); only then
+call, without a verified certificate of the fleet with the role `operator` (`web/fleet-server.conf.in`); the one
+exception is the place where a listed person asks for their own certificate with a request that their SSH key
+signed (`POST /vault/person-certificate`, which goes to the signer and does nothing else). Only with a certificate
 does it add the API key to the call it proxies, and a key that a caller sends is dropped. Set `GS_BIND` to the
 host's address in the fleet zone (`GS_BIND=$TS_IP` in `.env`, then `docker compose up -d gs-web`) when people
 are to reach the page from their own machines; `gs-web` refuses to start on `0.0.0.0`. The host's door (`gs-api`,
-`127.0.0.1:8090`) asks for the API key and is for what acts at this host: the host tools, the first operator
-certificate, a run driven from here. The key never leaves the host.
+`127.0.0.1:8090`) asks for the API key and is for what acts at this host: the host tools, a run driven from
+here. The key never leaves the host, and it buys no person's certificate: people are listed by the fleet owner.
 
 ## What runs
 | project | services | ports |
@@ -102,9 +104,19 @@ dc up -d --build
 #    the name <fleet>.gs.fleet.theia, the first fleet also by the address
 #    `dc exec gs-vault vaultctl fleets` shows every fleet's state and what the owner has to do; `... log main`
 #    every signature given or refused and every deed done here
-#    the first operator certificate, through the host's door; hand the three files to the person they are for
-GS=http://127.0.0.1:8090 GS_API_KEY_FILE=~/fleet/secrets/gs_api_key THEIA_FLEET_DIR=~/fleet/operators/<name> \
-  tools/operator-cert.sh <name>
+#    PEOPLE. The fleet owner lists each person with their own public SSH key and their roles (operator: the
+#    page and the boards' com; release: may have a release signed; service: maintenance, one day at a time).
+#    Nothing secret changes hands: the person sends their .pub file, and gets the fleet's name and its CA
+#    certificate (web-tls/main/ca.crt, a public file) back.
+dc exec -T gs-vault vaultctl person-add main <name> --role operator < <their-key>.pub
+dc exec gs-vault vaultctl people main                # names, roles, the keys' fingerprints
+#    a second key of the same person (a hardware key and its spare): ... person-add main <name> --another-key < spare.pub
+#    other roles: ... person-roles main <name> --role operator --role release;  gone: ... person-remove main <name>
+#    The person then gets their certificate THEMSELVES, on their own machine, and every next one the same way
+#    (7 days; the key of the certificate is made there and stays there):
+#      THEIA_FLEET=main THEIA_GS_CA=<the ca.crt they were given> GS=https://<this host in the fleet zone>:8088 \
+#        tools/operator-cert.sh <name>
+#    The host's door gives no person's certificate, with the key or without.
 
 # 4. the OTA signing key (private key stays here) + its public half in the provisioning plane
 #    (until the release signing moves to the signer, work item G5, tools/swp-publish.sh reads it here)
@@ -121,7 +133,7 @@ s3.put_object(Bucket='theia-runtime', Key='provisioning/artifact-verify-key.pem'
 ## Checks
 ```sh
 cd ~/fleet; CA=mender-server/compose/certs/mender.crt; code() { curl -s -m 10 -o /dev/null -w '%{http_code}\n' "$@"; }
-C=~/fleet/operators/<name>; op() { code --cacert $C/ca.crt "$@"; }      # an operator's three files (step 3)
+C=~/.config/theia-fleet; op() { code --cacert $C/ca.crt "$@"; }         # a listed person's three files (step 3, operator-cert.sh)
 P=https://127.0.0.1:8088                                               # with GS_BIND on another address, that one
 op --cert $C/operator.crt --key $C/operator.key $P/api/devices         # 200: an operator passes, the page adds the key
 op $P/api/devices; op $P/api/health; op $P/                            # 403 403 403: no certificate, no call and no page
@@ -187,10 +199,12 @@ date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no en
   writes the CA's certificate anew for the same key, name and dates and keeps the former file; then the
   `web-cert` line again and `docker compose restart gs-web`. Boards go on with their copy; people take the new file with their next renewal. It refuses a CA that
   another authority signed, and a certificate that is not the key file's.
-- **Operator certificate** (the page, supervisor-gui, rtdb): a person's first one at the host (step 3 above); a
-  renewal by its holder, from anywhere in the fleet zone: `GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`.
-  By the page a person gets only their own certificate again; a board's certificate is made by the provisioning,
-  which asks the signer inside the host. For a
+- **A person's certificate** (the page, supervisor-gui, rtdb): the fleet owner lists the person with their SSH
+  key (step 3 above); the person gets the certificate and every next one from their own machine, anywhere in
+  the fleet zone: `THEIA_FLEET=main GS=https://$TS_IP:8088 tools/operator-cert.sh <name>`. It lasts 7 days. A
+  person taken off the list (`vaultctl person-remove`) gets no new one, so they are out within 7 days. A person
+  who held a certificate from before the vault keeps it until it ends, then needs a listed key.
+  A board's certificate is made by the provisioning, which asks the signer inside the host. For a
   browser, pack the three files: `openssl pkcs12 -export -inkey operator.key -in operator.crt -certfile ca.crt
   -out operator.p12`, and import `ca.crt` as an authority.
 - **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (`tools/swp-publish.sh`; the

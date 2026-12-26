@@ -10,6 +10,7 @@ against the real gs-api on a loopback port. The tool through the real page's por
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import socket
 import ssl
@@ -135,98 +136,162 @@ def test_the_tools_default_is_the_page_and_the_mcp_server_follows_the_same_rule(
     assert "GS_API_KEY = _gs_tool.key_for(GS_API, _gs_tool.host_key())" in mcp
 
 
-# ── tools/operator-cert.sh ────────────────────────────────────────────────────────────────────────────────
+# ── tools/operator-cert.sh: a person asks for their own certificate, signed with their SSH key ─────────────
+# (the same tool against the real page, nginx with the open place: test_web_door.py)
 
-def _run_tool(name: str, env: dict, tmp: Path) -> subprocess.CompletedProcess:
+def _run_tool(args: list[str], env: dict, tmp: Path) -> subprocess.CompletedProcess:
     e = {"PATH": os.environ["PATH"], "HOME": str(tmp / "home"), **env}
-    return subprocess.run(["bash", str(OPERATOR_CERT), name], env=e, capture_output=True, text=True, timeout=60)
+    return subprocess.run(["bash", str(OPERATOR_CERT), *args], env=e, capture_output=True, text=True, timeout=60)
 
 
 @pytest.fixture
-def host_door(tmp_path, monkeypatch):
-    """The real gs-api on a loopback port: the host's door."""
-    import uvicorn
-    from gs_api.app import create_app
-    from vaulthelp import a_vault
+def page(tmp_path, monkeypatch):
+    """A stand-in for the page's open place: TLS with the page's certificate of the fleet "main", and
+    POST /vault/person-certificate handed to the signer with the block's fleet, as web/fleet-server.conf.in does.
+    alice is listed with the SSH key in the test's home; bob has a key and is not listed."""
+    import http.server
+    import ssl
+    from fastapi.testclient import TestClient
+    from gs_vault.app import app as signer_app
+    from vaulthelp import a_vault, list_person, ssh_key, web_cert
     a_vault(tmp_path, monkeypatch)
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    server = uvicorn.Server(uvicorn.Config(create_app(), host="127.0.0.1", port=port, log_level="error"))
-    t = threading.Thread(target=server.run, daemon=True)
-    t.start()
-    deadline = time.time() + 20
-    while not server.started:
-        assert time.time() < deadline, "gs-api did not start"
-        time.sleep(0.05)
-    yield f"http://127.0.0.1:{port}"
-    server.should_exit = True
-    t.join(timeout=10)
+    tls = web_cert(["localhost"], ["127.0.0.1"])
+    _, pub = ssh_key(tmp_path / "home" / ".ssh")
+    list_person("main", "alice", pub, roles=("operator", "service"))
+    ssh_key(tmp_path / "bob")
+    signer = TestClient(signer_app)
+    seen = []
+
+    class Open(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            seen.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
+            if self.path != "/vault/person-certificate":
+                self.send_error(403)
+                return
+            r = signer.post("/v1/person-certificate", content=body, headers={"Content-Type": "application/json",
+                                                                               "X-GS-Fleet": "main"})
+            self.send_response(r.status_code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(r.content)))
+            self.end_headers()
+            self.wfile.write(r.content)
+
+        def log_message(self, *a):
+            pass
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Open)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tls / "web.crt", tls / "web.key")
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield {"gs": f"https://localhost:{server.server_address[1]}", "ca": tls / "ca.crt", "tmp": tmp_path, "seen": seen,
+           "env": {"GS": f"https://localhost:{server.server_address[1]}", "THEIA_FLEET": "main",
+                   "THEIA_GS_CA": str(tls / "ca.crt"), "THEIA_FLEET_DIR": str(tmp_path / "mine")}}
+    server.shutdown()
 
 
-def test_the_first_operator_certificate_is_made_at_the_hosts_door(host_door, tmp_path):
+def test_a_person_gets_their_own_certificate_with_their_ssh_key_and_the_next_one_the_same_way(page):
     from cryptography import x509
     from cryptography.x509.oid import NameOID
-    out = tmp_path / "for-alice"
-    keyfile = tmp_path / "the-hosts-key"
-    keyfile.write_text(os.environ["GS_API_KEY"] + "\n")
-    # curl is wrapped by a recorder: the key must reach it on no command line
-    fake = tmp_path / "bin"
-    fake.mkdir()
-    real = subprocess.run(["bash", "-c", "command -v curl"], capture_output=True, text=True).stdout.strip()
-    (fake / "curl").write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{tmp_path}/curl-args"\nexec {real} "$@"\n')
-    (fake / "curl").chmod(0o755)
-    r = _run_tool("alice", {"GS": host_door, "GS_API_KEY_FILE": str(keyfile), "THEIA_FLEET_DIR": str(out),
-                            "PATH": f"{fake}:{os.environ['PATH']}"}, tmp_path)
+    out = page["tmp"] / "mine"
+    r = _run_tool(["alice"], page["env"], page["tmp"])
     assert r.returncode == 0, r.stderr
-    assert os.environ["GS_API_KEY"] not in (tmp_path / "curl-args").read_text()
-    assert sorted(p.name for p in out.iterdir()) == ["ca.crt", "operator.crt", "operator.key"]
-    assert (out / "operator.key").stat().st_mode & 0o777 == 0o600
+    assert sorted(p.name for p in out.iterdir()) == ["ca.crt", "fleet", "operator.crt", "operator.key"]
+    assert (out / "operator.key").stat().st_mode & 0o777 == 0o600 and out.stat().st_mode & 0o777 == 0o700
     crt = x509.load_pem_x509_certificate((out / "operator.crt").read_bytes())
     crt.verify_directly_issued_by(x509.load_pem_x509_certificate((out / "ca.crt").read_bytes()))
     assert crt.subject.get_attributes_for_oid(NameOID.COMMON_NAME)[0].value == "alice"
     assert crt.subject.get_attributes_for_oid(NameOID.ORGANIZATIONAL_UNIT_NAME)[0].value == "operator"
+    assert (crt.not_valid_after_utc - crt.not_valid_before_utc).days == 7
     for var in ("THEIA_GS_CA", "THEIA_GS_CERT", "THEIA_GS_CERT_KEY", "THEIA_COM_TLS_CLIENT_CERT"):
         assert f"export {var}={out}/" in r.stdout
-    assert os.environ["GS_API_KEY"] not in r.stdout + r.stderr
+    assert "issued to alice role operator of the fleet main" in r.stderr
+    # the tools read what it wrote
+    key_before = (out / "operator.key").read_bytes()
+    # the next one: the fleet and its CA are remembered, the certificate's key stays, the certificate is new
+    r = _run_tool(["alice"], {"GS": page["gs"], "THEIA_FLEET_DIR": str(out)}, page["tmp"])
+    assert r.returncode == 0, r.stderr
+    again = x509.load_pem_x509_certificate((out / "operator.crt").read_bytes())
+    assert again.serial_number != crt.serial_number and (out / "operator.key").read_bytes() == key_before
+    # what went over the wire: one POST each, to the open place, with nothing of a key or a certificate
+    assert [p for p, _ in page["seen"]] == ["/vault/person-certificate"] * 2
+    assert not any(h.startswith("x-gs") or h == "authorization" for _, hs in page["seen"] for h in hs)
 
 
-def test_the_hosts_door_refuses_the_tool_without_the_key(host_door, tmp_path):
-    r = _run_tool("alice", {"GS": host_door, "THEIA_FLEET_DIR": str(tmp_path / "x")}, tmp_path)
-    assert r.returncode != 0 and "GS_API_KEY_FILE" in r.stderr
-    r = _run_tool("alice", {"GS": host_door, "GS_API_KEY": "not-the-key", "THEIA_FLEET_DIR": str(tmp_path / "y")}, tmp_path)
-    assert r.returncode != 0 and not (tmp_path / "y" / "operator.crt").exists()
+def test_the_role_service_is_asked_for_by_name_and_has_files_of_its_own(page):
+    from cryptography import x509
+    out = page["tmp"] / "mine"
+    assert _run_tool(["alice"], page["env"], page["tmp"]).returncode == 0
+    r = _run_tool(["alice", "service"], page["env"], page["tmp"])
+    assert r.returncode == 0, r.stderr
+    crt = x509.load_pem_x509_certificate((out / "service.crt").read_bytes())
+    assert (crt.not_valid_after_utc - crt.not_valid_before_utc).days == 1
+    assert (out / "operator.crt").exists() and (out / "service.key").read_bytes() != (out / "operator.key").read_bytes()
+    r = _run_tool(["alice", "release"], page["env"], page["tmp"])
+    assert r.returncode == 1 and "release needs no certificate" in r.stderr
 
 
-@pytest.mark.parametrize("gs", ["http://192.0.2.10:8090", "http://gs.example.test:8088"])
-def test_the_tool_never_sends_the_hosts_key_over_a_network(gs, tmp_path):
-    r = _run_tool("alice", {"GS": gs, "GS_API_KEY": "the-hosts-key", "THEIA_FLEET_DIR": str(tmp_path / "x")}, tmp_path)
-    assert r.returncode != 0 and "not sent over a network" in r.stderr
+def test_a_key_that_is_not_listed_for_the_name_gets_nothing(page):
+    bob = page["tmp"] / "bob" / "id_ed25519"
+    for name in ("alice", "bob"):                                  # as alice with bob's key; as bob, who is not listed
+        r = _run_tool([name], {**page["env"], "THEIA_SSH_KEY": str(bob)}, page["tmp"])
+        assert r.returncode == 1 and "refused (403): no key that is listed" in r.stderr, r.stderr
+    assert not (page["tmp"] / "mine" / "operator.crt").exists()
+    assert not (page["tmp"] / "mine" / "fleet").exists()          # nothing is remembered of a run that got nothing
 
 
-def test_a_renewal_at_the_page_shows_the_certificate_and_not_the_key(tmp_path, monkeypatch):
-    """curl is replaced by a recorder: which flags the tool gives it at the page's port."""
-    d = _operator_files(tmp_path, monkeypatch)
-    fake = tmp_path / "bin"
+def test_the_tool_sends_no_key_and_no_certificate_whatever_is_in_its_environment(page):
+    """curl is replaced by a recorder: which flags the tool gives it."""
+    fake = page["tmp"] / "bin"
     fake.mkdir()
-    (fake / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CURL_ARGS"\nexit 22\n')
+    (fake / "curl").write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$CURL_ARGS"\ncat > "$CURL_ARGS.body"\nexit 22\n')
     (fake / "curl").chmod(0o755)
-    args = tmp_path / "curl-args"
-    r = _run_tool("alice", {"GS": "https://gs.example.test:8088", "GS_API_KEY": "the-hosts-key", "THEIA_FLEET_DIR": str(d),
-                            "PATH": f"{fake}:{os.environ['PATH']}", "CURL_ARGS": str(args)}, tmp_path)
-    assert r.returncode == 22                                   # the recorder's answer: the call was made
+    args = page["tmp"] / "curl-args"
+    assert _run_tool(["alice"], page["env"], page["tmp"]).returncode == 0          # she holds a certificate already
+    r = _run_tool(["alice"], {**page["env"], "GS_API_KEY": "the-hosts-key", "GS_API_KEY_FILE": "/nonexistent",
+                              "PATH": f"{fake}:{os.environ['PATH']}", "CURL_ARGS": str(args)}, page["tmp"])
+    assert r.returncode == 1 and "did not answer" in r.stderr                       # the recorder's answer
     got = args.read_text().splitlines()
-    for flag, f in (("--cacert", "ca.crt"), ("--cert", "operator.crt"), ("--key", "operator.key")):
-        assert got[got.index(flag) + 1] == str(d / f)
+    assert got[got.index("--cacert") + 1] == str(page["tmp"] / "mine" / "ca.crt")
+    assert "--cert" not in got and "--key" not in got and "-K" not in got and "-k" not in got and "--insecure" not in got
     assert not any("X-GS-Key" in a or "the-hosts-key" in a for a in got)
-    assert got[-1] == "https://gs.example.test:8088/api/pki/sign"
+    assert got[-1] == page["gs"] + "/vault/person-certificate"
+    body = json.loads((page["tmp"] / "curl-args.body").read_text())
+    assert sorted(body) == ["signature", "text"] and "the-hosts-key" not in json.dumps(body)
+    text = json.loads(body["text"])
+    assert sorted(text) == ["csr_pem", "fleet", "name", "nonce", "purpose", "role", "time"]
+    assert (text["purpose"], text["fleet"], text["name"], text["role"]) == ("person-certificate", "main", "alice", "operator")
+    assert "PRIVATE" not in body["text"] and body["signature"].startswith("-----BEGIN SSH SIGNATURE-----")
 
 
-def test_the_page_refuses_the_tool_without_a_certificate_in_hand(tmp_path):
-    r = _run_tool("alice", {"GS": "https://gs.example.test:8088", "GS_API_KEY": "the-hosts-key",
-                            "THEIA_FLEET_DIR": str(tmp_path / "empty")}, tmp_path)
-    assert r.returncode != 0 and "the first one is made at the ground station's host" in r.stderr
+@pytest.mark.parametrize("gs", ["http://127.0.0.1:8090", "http://192.0.2.10:8090", "http://gs.example.test:8088"])
+def test_the_tool_asks_at_the_page_only_and_the_hosts_key_buys_nothing(gs, tmp_path):
+    r = _run_tool(["alice"], {"GS": gs, "GS_API_KEY": "the-hosts-key", "THEIA_FLEET": "main",
+                              "THEIA_FLEET_DIR": str(tmp_path / "x")}, tmp_path)
+    assert r.returncode != 0 and "is not the page" in r.stderr and "the host's key buys none" in r.stderr
+    assert not (tmp_path / "x").exists() or not list((tmp_path / "x").iterdir())
+
+
+def test_the_tool_says_what_is_missing(page):
+    env = page["env"]
+    r = _run_tool(["alice"], {k: v for k, v in env.items() if k != "THEIA_FLEET"}, page["tmp"])
+    assert r.returncode == 1 and "which fleet?" in r.stderr
+    r = _run_tool(["alice"], {k: v for k, v in env.items() if k != "THEIA_GS_CA"}, page["tmp"])
+    assert r.returncode == 1 and "the fleet's CA certificate" in r.stderr
+    r = _run_tool(["alice"], {**env, "HOME": str(page["tmp"] / "no-home")}, page["tmp"])
+    assert r.returncode == 1 and "no SSH key found" in r.stderr
+    assert not (page["tmp"] / "mine" / "operator.crt").exists()
+
+
+def test_the_tool_does_not_talk_to_a_page_that_is_not_the_fleets(page, tmp_path_factory, monkeypatch):
+    """The page is checked against the CA the person was given: with another fleet's CA in hand the tool
+    sends nothing (the TLS connection is not made)."""
+    from gs_vault import certs, signer
+    signer.fleet_new("other")
+    other = page["tmp"] / "other-ca.crt"
+    other.write_bytes(certs.public_ca("other").public_bytes(certs.PEM))
+    r = _run_tool(["alice"], {**page["env"], "THEIA_GS_CA": str(other)}, page["tmp"])
+    assert r.returncode == 1 and "is not the fleet's" in r.stderr and page["seen"] == []
 
 
 # ── tools/gs.py devices, against the answers the API gives ─────────────────────────────────────────────────

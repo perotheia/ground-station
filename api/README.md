@@ -49,15 +49,16 @@ The ground station has two doors:
   dropped. It refuses to start on every interface.
 - **the host's door**, `gs-api` on `127.0.0.1:8090` of the ground station's host: every route except
   `GET /api/health` answers `401` without the `X-GS-Key` header. The key is a secret of that host; it is for
-  what acts at the host itself (the host tools, the first operator certificate, a run driven from the host).
+  what acts at the host itself (the host tools, a run driven from the host). It buys no person's certificate.
 
 `gs-api` holds no key of a fleet. The fleet CA and the release key live in the security vault, which only the
 signer `gs-vault` mounts (folder `vault/`); `gs-api` carries requests to it (`gs_api/vault_client.py`). The
 roles that are the ground station's own (`gs`, `station`), the page's certificate and a new fleet are made at
-the host only, by `vaultctl` in the signer's container; `/api/pki/sign` asks the signer for a board's and a
-person's. By the
-page it gives a person only their own certificate again (the page tells `gs-api` whose certificate was shown); a
-new person's and every board's are asked at the host's door.
+the host only, by `vaultctl` in the signer's container, and so is the list of people. A person's certificate
+is not `gs-api`'s business at all: the person signs a request with the SSH key the fleet owner listed for them
+and posts it to the page's one open place, which hands it to the signer (`tools/operator-cert.sh`).
+`/api/pki/sign` asks the signer for a board's certificate at the host's door only, until the provisioning
+station's signed run takes its place; for a person's it answers 403 at every door.
 
 ## Extending (monitoring + goodies)
 

@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 from fastapi import FastAPI, Header, Request
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from . import certs, signer, store
 from .store import Refused
@@ -99,6 +99,18 @@ class Signed(BaseModel):
 @app.post("/v1/renew")
 def renew(req: Signed) -> dict:
     return signer.renew(_fleet(req.fleet), req.text.encode("utf-8"), req.signature, req.cert_pem)
+
+
+class PersonRequest(BaseModel):
+    text: str = Field(max_length=signer.MAX_TEXT)            # the signed text, exactly as it was signed
+    signature: str = Field(max_length=8192)                  # what ssh-keygen -Y sign wrote
+
+
+@app.post("/v1/person-certificate")
+def person_certificate(req: PersonRequest, x_gs_fleet: str = Header(default="")) -> dict:
+    """The one thing the page's open place does. The fleet is the page block's (or the station's first); the
+    signed text must be for that fleet. Nothing else of the request is believed: the listed key proves it."""
+    return signer.person_certificate(_fleet(x_gs_fleet), req.text.encode(), req.signature)
 
 
 class RelaySign(BaseModel):

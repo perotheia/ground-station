@@ -106,6 +106,13 @@ def door(tmp_path_factory):
     ours = _fleet(tmp, mp, "ours")                 # the station's first fleet: who comes by the address means it
     theirs = _fleet(tmp, mp, "another-fleet")      # a second fleet of the same station, with a page of its own
     (tmp / "stub.conf").write_text(STUB_CONF)
+    # a person of each fleet, listed by the fleet owner with their SSH key (kept outside the folders that the
+    # containers read: ssh-keygen does not sign with a private key that others can read)
+    from vaulthelp import list_person, ssh_key
+    people = tmp_path_factory.mktemp("ssh")
+    for fleet_name, who in (("ours", ours), ("another-fleet", theirs)):
+        who["ssh"], pub = ssh_key(people / fleet_name)
+        list_person(fleet_name, "pat", pub)
     for p in tmp.rglob("*"):                       # the containers' users must read them
         p.chmod(0o755 if p.is_dir() else 0o644)
     tmp.chmod(0o755)
@@ -125,8 +132,8 @@ def door(tmp_path_factory):
         _docker("run", "-d", "--rm", "--name", stub, "--network", net, "--network-alias", "gs-api",
                 "--memory", "64m", "-v", f"{tmp / 'stub.conf'}:/etc/nginx/conf.d/default.conf:ro", image)
         _docker("run", "-d", "--name", web, "--network", net, "--memory", "64m", "--add-host", f"gs-vault:{gateway}",
-                "-p", "127.0.0.1::8443", *_door_args(tmp / "web-tls"), image)
-        # a second door whose signer does not answer (nothing listens there)
+                "-p", "127.0.0.1::8443", *_door_args(tmp / "web-tls", rate="6000r/m"), image)
+        # a second door whose signer does not answer (nothing listens there); it has the rate of the image
         _docker("run", "-d", "--name", shut, "--network", net, "--memory", "64m", "--add-host", "gs-vault:127.0.0.1",
                 "-p", "127.0.0.1::8443", *_door_args(tmp / "web-tls"), image)
         ready = {"port": _port(web), "shut_port": _port(shut), "ours": ours, "theirs": theirs, "image": image,
@@ -150,9 +157,16 @@ def door(tmp_path_factory):
         mp.undo()
 
 
-def _door_args(tls: Path | None, bind: str | None = "127.0.0.1") -> list[str]:
+def _default_rate() -> str:
+    """The rate of the open place as web/Dockerfile sets it."""
+    m = re.search(r"^ENV GS_PERSON_RATE=(\S+)", (WEB / "Dockerfile").read_text(), re.M)
+    assert m, "web/Dockerfile no longer sets GS_PERSON_RATE"
+    return m.group(1)
+
+
+def _door_args(tls: Path | None, bind: str | None = "127.0.0.1", rate: str = "") -> list[str]:
     """The door as web/Dockerfile builds it, from the files of this tree."""
-    args = ["-e", f"GS_API_KEY={DOOR_KEY}",
+    args = ["-e", f"GS_API_KEY={DOOR_KEY}", "-e", f"GS_PERSON_RATE={rate or _default_rate()}",
             "-v", f"{WEB / 'nginx.conf.template'}:/etc/nginx/templates/default.conf.template:ro",
             "-v", f"{WEB / 'fleet-server.conf.in'}:/etc/nginx/fleet-server.conf.in:ro",
             "-v", f"{WEB / 'gs-ask-the-signer.conf'}:/etc/nginx/gs-ask-the-signer.conf:ro",
@@ -440,13 +454,193 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who"]
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /vault/person-certificate"]
     assert "internal;" in serving.pop("= /_who")
+    # the one open place: it hands the request to the signer's route of that name and does nothing else
+    opened = serving.pop("= /vault/person-certificate")
+    assert "gs-ask-the-signer.conf" not in opened and "GS_API_KEY" not in opened and "gs-api" not in opened
+    assert re.findall(r"proxy_pass\s+(\S+);", opened) == ["http://gs-vault:8080/v1/person-certificate"]
+    for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 16k;",
+                 'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";'):
+        assert line in opened, line
+    # everywhere else the no comes first, in the location, and before the signer is asked
+    ask = [x.strip() for x in (WEB / "gs-ask-the-signer.conf").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
+    assert ask[:2] == ["if ($ssl_client_verify != SUCCESS) { return 403; }", "auth_request     /_who;"]
+    assert re.search(r"^\s*ssl_verify_client\s+optional;", block, re.M)
     for name, body in serving.items():
         assert "include /etc/nginx/gs-ask-the-signer.conf;" in body, f"location {name} serves without asking"
     assert "auth_request     /_who;" in (WEB / "gs-ask-the-signer.conf").read_text()
     assert not re.search(r"^\s*(return|proxy_pass|try_files|root|alias)\b(?!.*html;)", re.sub(
         r"^    location.*?^    \}", "", block, flags=re.M | re.S).replace("root /usr/share/nginx/html;", ""), re.M)
+
+
+# ── the one open place: a person's request for their own certificate (step 2, lines 7 to 9) ────────────────
+
+OPEN = "/vault/person-certificate"
+
+
+def _send(door, method: str, path: str, body: dict | bytes | None = None, who: Path | None = None,
+          sni: str | None = None, headers: dict | None = None, port: str = "port"):
+    """One request through the door by somebody who does not care whose page answers. Returns (status, body)."""
+    data = body if isinstance(body, (bytes, type(None))) else json.dumps(body).encode()
+    with socket.create_connection(("127.0.0.1", door[port]), timeout=20) as sock:
+        with _attacker(who).wrap_socket(sock, server_hostname=sni) as t:
+            head = f"{method} {path} HTTP/1.1\r\nHost: {sni or 'localhost'}\r\nConnection: close\r\n"
+            for k, v in (headers or {}).items():
+                head += f"{k}: {v}\r\n"
+            if data is not None:
+                head += f"Content-Type: application/json\r\nContent-Length: {len(data)}\r\n"
+            t.sendall(head.encode() + b"\r\n" + (data or b""))
+            got = b""
+            try:
+                while chunk := t.recv(65536):
+                    got += chunk
+            except (ConnectionResetError, ssl.SSLError):
+                pass                                    # nginx shuts the connection on a body it will not read
+            top, _, rest = got.partition(b"\r\n\r\n")
+            return int(top.split()[1]), rest.decode(errors="replace")
+
+
+def _request(door, fleet: str = "ours", name: str = "pat", **fields) -> tuple[dict, str]:
+    from vaulthelp import person_request
+    key, csr = _key_and_csr(name)
+    who = door["ours" if fleet == "ours" else "theirs"]
+    return person_request(fields.pop("ssh", who["ssh"]), fleet, name, csr, **fields), key
+
+
+def test_a_person_without_a_certificate_gets_theirs_at_the_open_place_and_is_let_in_with_it(door, tmp_path):
+    from cryptography import x509
+    body, key = _request(door)
+    status, answer = _send(door, "POST", OPEN, body)
+    assert status == 200, answer
+    got = json.loads(answer)
+    assert (got["name"], got["role"], got["fleet"]) == ("pat", "operator", "ours")
+    crt = x509.load_pem_x509_certificate(got["cert_pem"].encode())
+    assert (crt.not_valid_after_utc - crt.not_valid_before_utc).days == 7
+    (tmp_path / "key.pem").write_text(key)
+    (tmp_path / "crt.pem").write_text(got["cert_pem"])
+    status, seen = _call(door, tmp_path)                                  # the page, with the new certificate
+    assert status == 200 and json.loads(seen)["caller"] == "pat" and json.loads(seen)["fleet"] == "ours"
+    assert _send(door, "POST", OPEN, body)[0] == 403                      # the same request a second time
+
+
+def test_the_open_place_is_for_the_blocks_own_fleet(door):
+    B = "another-fleet.gs.fleet.theia"
+    body, _ = _request(door, "another-fleet")
+    status, answer = _send(door, "POST", OPEN, body)                      # by the address: the first fleet's block
+    assert status == 403 and "another fleet" in answer
+    status, answer = _send(door, "POST", OPEN, body, sni=B)               # their own block
+    assert status == 200 and json.loads(answer)["fleet"] == "another-fleet"
+    body, _ = _request(door, "another-fleet", ssh=door["ours"]["ssh"])    # pat of ours is not pat of theirs
+    status, answer = _send(door, "POST", OPEN, body, sni=B)
+    assert status == 403 and "no key that is listed" in answer
+
+
+def test_the_open_place_does_one_thing(door):
+    """POST of a signed request to the signer, and nothing else: no other method, no API behind it, no key
+    added, nothing of the caller's headers believed, no other route of the signer."""
+    for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+        assert _send(door, method, OPEN)[0] == 405, method
+    # what the old route took (a name, a role, a request) is no signed request
+    key, csr = _key_and_csr("mallory")
+    old = {"device_id": "mallory", "role": "operator", "csr_pem": csr, "fleet": "ours"}
+    for headers in ({}, {"X-GS-Key": DOOR_KEY}, {"X-GS-Door": "", "X-GS-Caller": "alice", "X-GS-Fleet": "ours"}):
+        status, answer = _send(door, "POST", OPEN, old, headers=headers)
+        assert status == 422 and "cert_pem" not in answer and '"key"' not in answer, (status, answer)
+    # a caller's own X-GS-Fleet does not move the request into another fleet
+    body, _ = _request(door, "another-fleet")
+    assert _send(door, "POST", OPEN, body, headers={"X-GS-Fleet": "another-fleet"})[0] == 403
+    # a signed request of somebody who is not listed
+    from vaulthelp import ssh_key
+    stranger, _ = ssh_key(door["tmp"].parent / ("stranger-" + uuid.uuid4().hex[:6]))
+    body, _ = _request(door, name="alice", ssh=stranger)
+    status, answer = _send(door, "POST", OPEN, body)
+    assert status == 403 and "no key that is listed" in answer
+    # a body that is too long is not read
+    assert _send(door, "POST", OPEN, b"x" * 20000)[0] == 413
+    # the same path written another way IS the place, and does the same one thing
+    for path in ("//vault//person-certificate", "/vault/./person-certificate", "/api/../vault/person-certificate",
+                 "/vault/person%2dcertificate", OPEN + "?next=/api/fleet", "/vault/x/../person-certificate"):
+        assert _send(door, "GET", path)[0] == 405, path
+        assert _send(door, "POST", path, old)[0] == 422, path
+
+
+@pytest.mark.parametrize("path", [
+    "/VAULT/person-certificate", "/vault/Person-Certificate", "/vault/person-certificate%0a", "/vault/person-certificate%0A",
+    "/vault/person-certificate%0d%0a", "/vault/person-certificate%20", "/vault/person-certificate/", "/vault/person-certificate/x",
+    "/vault/person-certificate;x", "/vault/person-certificate.json", "/vault/person-certificatee", "/vault/person-certificat",
+    "/vault/", "/vault", "/vault/person-certificate%2f", "/vault/person-certificate/../../api/fleet",
+    "/vault/person-certificate%2f..%2f..%2fapi%2ffleet", "/vault/person-certificate/..%2f..%2fapi/pki/ca",
+    "/api/vault/person-certificate", "/v1/person-certificate", "/v1/relay-sign", "/v1/check", "/api/fleet",
+    "/api/pki/sign", "/", "/index.html"])
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_around_the_open_place_everything_is_shut_without_a_certificate(door, path, method):
+    """theia's point 2 and my trial with a server-level map: /VAULT/... and ...%0a passed a rule made of
+    patterns and landed, open, in the page's general place. Here the location's choice and the no are one."""
+    body, _ = _request(door) if method == "POST" else (None, None)
+    status, answer = _send(door, method, path, body)
+    assert status == 403, (path, status, answer[:200])
+    assert "cert_pem" not in answer and '"key"' not in answer and "role operator" in answer
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_the_doors_question_to_the_signer_is_no_place_of_the_page(door, method):
+    """/_who is the door's own, internal: from outside it is not there, with a certificate or without."""
+    for who in (None, door["ours"]["operator"]):
+        status, answer = _send(door, method, "/_who", {} if method == "POST" else None, who=who)
+        assert status == 404 and "X-GS" not in answer and "alice" not in answer
+
+
+def test_a_certificate_of_another_ca_opens_nothing_and_is_not_overlooked_at_the_open_place(door):
+    """With "optional" nginx still checks a certificate that IS shown: one that this fleet's CA did not sign
+    is refused in every place, the open one included."""
+    stranger = door["theirs"]["operator"]
+    for path in (OPEN, "/api/fleet", "/"):
+        assert _send(door, "POST" if path == OPEN else "GET", path, {} if path == OPEN else None, who=stranger)[0] == 403
+
+
+def test_the_no_without_a_certificate_is_the_doors_own_and_does_not_wait_for_the_signer(door):
+    """On the door whose signer is away: without a certificate 403 at once (the location's own no); with one,
+    503; the open place 503 as well, and so often from one address."""
+    assert _send(door, "GET", "/api/fleet", port="shut_port")[0] == 403
+    assert _send(door, "GET", "/", port="shut_port")[0] == 403
+    assert _send(door, "GET", "/api/fleet", who=door["ours"]["operator"], port="shut_port")[0] == 503
+    body, _ = _request(door)
+    got = [_send(door, "POST", OPEN, body, port="shut_port") for _ in range(30)]
+    statuses = [s for s, _ in got]
+    assert statuses[:11] == [503] * 11, statuses                  # the burst: 1 and 10 more
+    assert statuses.count(429) >= 15 and set(statuses) == {503, 429}, statuses
+    assert "too often" in next(b for s, b in got if s == 429) and "signer" in got[0][1]
+    assert _send(door, "GET", "/api/fleet", who=door["ours"]["operator"], port="shut_port")[0] == 503   # others are not slowed
+
+
+def test_the_persons_tool_through_the_real_door(door, tmp_path):
+    """tools/operator-cert.sh from a person's machine: the page's open place, then tools/gs.py's own way in
+    with the three files it wrote. curl checks the page against the fleet's CA; no key is in the environment."""
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True, mode=0o700)
+    for f in ("id_ed25519", "id_ed25519.pub"):
+        (home / ".ssh" / f).write_bytes((door["ours"]["ssh"].parent / f).read_bytes())
+    (home / ".ssh" / "id_ed25519").chmod(0o600)
+    mine = tmp_path / "mine"
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "GS": f"https://localhost:{door['port']}",
+           "THEIA_FLEET": "ours", "THEIA_GS_CA": str(door["ours"]["web"] / "ca.crt"), "THEIA_FLEET_DIR": str(mine)}
+    r = subprocess.run(["bash", str(REPO / "tools" / "operator-cert.sh"), "pat"], env=env, capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert sorted(p.name for p in mine.iterdir()) == ["ca.crt", "fleet", "operator.crt", "operator.key"]
+    ctx = ssl.create_default_context(cafile=str(mine / "ca.crt"))
+    ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+    ctx.load_cert_chain(str(mine / "operator.crt"), str(mine / "operator.key"))
+    c = http.client.HTTPSConnection("localhost", door["port"], context=ctx, timeout=20)
+    c.request("GET", "/api/fleet")
+    got = c.getresponse()
+    assert got.status == 200 and json.loads(got.read())["caller"] == "pat"
+    c.close()
+    # with the other fleet's name the same key gets nothing here: the text is for a fleet this block is not
+    r = subprocess.run(["bash", str(REPO / "tools" / "operator-cert.sh"), "pat"], capture_output=True, text=True, timeout=60,
+                       env={**env, "THEIA_FLEET": "another-fleet", "THEIA_FLEET_DIR": str(tmp_path / "other")})
+    assert r.returncode == 1 and "refused (403)" in r.stderr and "another fleet" in r.stderr
 
 
 # ── the compose files: no door on every interface (these need no docker) ──────────────────────────────────
@@ -473,7 +667,9 @@ def test_the_hosts_door_is_loopback_written_out_and_the_peoples_door_is_tls():
     template = (WEB / "fleet-server.conf.in").read_text()
     listens = re.findall(r"^\s*listen\s+([^;]+);", template, re.M)
     assert listens == ["8443 ssl@DEFAULT@"], f"the door listens on {listens}"
-    assert "ssl_verify_client       on;" in template
+    # a certificate is asked for as "optional" for the sake of the one open place; the no is in every other
+    # location (test_every_place_of_the_page_that_serves_something_asks_the_signer_first)
+    assert re.findall(r"^\s*ssl_verify_client\s+(\w+);", template, re.M) == ["optional"]
     shared = (WEB / "nginx.conf.template").read_text()
     assert "ssl_session_tickets off;" in shared and re.search(r"^ssl_session_cache\s+off;", shared, re.M)
     web = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]["gs-web"]

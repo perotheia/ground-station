@@ -94,7 +94,7 @@ def test_the_finish_removes_the_old_private_files_and_leaves_the_public_ones(vau
     assert after["ca.crt"] == before["ca.crt"] and after["artifact-verify-key.pem"] == before["artifact-verify-key.pem"]
     assert signer.MOVED_NOTE in after and b"PRIVATE" not in after[signer.MOVED_NOTE]
     s = signer.fleet_state("main")
-    assert not s["keys_in_two_places"] and s["notices"] == []
+    assert not s["keys_in_two_places"] and s["notices"] == [signer.NO_PEOPLE.replace("FLEET", "main")]
     assert (vault / "main/ca/ca.key").read_bytes() == before["ca.key"]
     assert store.log_lines("main")[-1]["removed"] == 2
     with pytest.raises(Refused, match="nothing to finish"):

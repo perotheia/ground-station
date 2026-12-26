@@ -205,6 +205,8 @@ services:
       # sends is dropped. The browser never carries it.
       GS_API_KEY: "${GS_API_KEY:?set GS_API_KEY in .env (openssl rand -hex 24)}"
       GS_BIND: "${GS_BIND:-127.0.0.1}"
+      # how often one address may ask at the page's one open place (a person's request for their certificate)
+      GS_PERSON_RATE: "${GS_PERSON_RATE:-30r/m}"
     depends_on:
       - gs-api
       - gs-vault

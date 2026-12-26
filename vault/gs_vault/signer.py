@@ -21,7 +21,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
-from . import certs, store
+from . import certs, people, store
 from .store import AT_THE_HOST, Refused
 
 FRESH_S = 300          # a signed request is taken for five minutes
@@ -29,10 +29,15 @@ AHEAD_S = 60           # and from a clock that is up to a minute ahead
 SERVICE_DAYS = 90      # a service's or a station's own certificate
 NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 HOST_ROLES = ("gs", "station")
+PERSON_DAYS = {"operator": 7, "service": 1}      # a person's certificate, by its one role
+PERSON_PURPOSE = "person-certificate"
+MAX_TEXT = 8192                                  # a signed text is small: a request, not a file
 OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
 OLD_RELEASE_KEY, OLD_RELEASE_PUB = "artifact-signing-key.pem", "artifact-verify-key.pem"
 OLD_ISSUED = "issued.jsonl"            # the signer from before wrote a line per certificate here (public things)
 MOVED_NOTE = "MOVED-TO-THE-SECURITY-VAULT.txt"
+NO_PEOPLE = ("nobody is listed for this fleet, so nobody gets a certificate for the page: list the first "
+             "person at the host (vaultctl person-add FLEET NAME --role operator < their-key.pub)")
 TWO_PLACES = "this fleet's keys are in two places: finish the move (vaultctl move-in FLEET --finish)"
 
 
@@ -165,12 +170,69 @@ def renew(fleet: str, text: bytes, signature_b64: str, cert_pem: str, **_kw) -> 
     return out
 
 
-@_logged("a certificate on the API's word (until sec/G4 and sec/G4a)")
+def ssh_namespace(purpose: str) -> str:
+    """A person signs for ONE purpose: it is in the signed text and in the SSH signature's namespace."""
+    return f"theia-vault-{purpose}"
+
+
+def _proved_by_a_listed_key(fleet: str, purpose: str, text: bytes, signature: str) -> tuple[dict, str, dict]:
+    """A person's request: the text is for this purpose and fleet and fresh, a key listed for the name it
+    gives signed exactly this text for this purpose, and it passes once. Answers the person, the key's
+    fingerprint and the text's fields. A name that is not listed and a key that is not theirs get one and
+    the same answer."""
+    if len(text) > MAX_TEXT:
+        raise Refused("the signed text is too long", 413)
+    f = signed_text(text, purpose, fleet)
+    name = f.get("name")
+    if not isinstance(name, str) or not store.good_unit_name(name):
+        raise Refused("name: the person's name as the fleet owner listed it", 422)
+    person = people.get(fleet, name)
+    key = people.signed_by(person, name, ssh_namespace(purpose), text, signature)
+    if person is None or key is None:
+        raise Refused("no key that is listed for this name in this fleet signed this request")
+    store.once(fleet, f["nonce"], FRESH_S + AHEAD_S)
+    return person, key, f
+
+
+def person_certificate(fleet: str, text: bytes, signature: str) -> dict:
+    """A person's own certificate, for a request signed with a key the fleet owner listed for them: their
+    name, ONE role (the one asked for, operator when none is named, and only if it is listed for them),
+    7 days as operator and 1 day as service, a caller's only. The role release gives no certificate."""
+    what, who = "a person's certificate", "unknown"
+    try:
+        person, key, f = _proved_by_a_listed_key(fleet, PERSON_PURPOSE, text, signature)
+        name, role, csr = person["name"], f.get("role", "operator"), f.get("csr_pem")
+        who = name
+        if not isinstance(role, str):
+            raise Refused(f"role: one of {', '.join(PERSON_DAYS)} (operator when none is named)", 422)
+        if role == "release" or not set(person["roles"]) & set(PERSON_DAYS):
+            raise Refused("the role release gives no certificate: it is proved for each release by the listed key")
+        if role not in PERSON_DAYS:
+            raise Refused(f"role: one of {', '.join(PERSON_DAYS)} (operator when none is named)", 422)
+        if role not in person["roles"]:
+            raise Refused(f"the role {role!r} is not listed for {name!r}")
+        if certs.reserved_name(name) or people.unit_named_like(fleet, name) is not None:
+            raise Refused(f"{name!r} is a name of the fleet's own or a unit's: no person's certificate carries it")
+        if not isinstance(csr, str):
+            raise Refused("csr_pem: the certificate request, in the signed text", 422)
+        out = certs.issue(fleet, name, role, csr, days=PERSON_DAYS[role])
+    except Refused as e:
+        try:
+            store.log(fleet, what, who, False, e.reason)
+        except Refused:
+            pass                                   # no such fleet: there is no log to write to
+        raise
+    store.log(fleet, what, f"{role} {name}", True, device_id=name, role=role, serial=out["serial"], ssh_key=key,
+              not_before=out["not_before"], not_after=out["not_after"])
+    return {**out, "name": name}
+
+
+@_logged("a board's certificate on the API's word (until sec/G4a)")
 def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", caller: str = "", *, key: str = "",
                **_kw) -> dict:
-    """STEP 1's RULE, KEPT UNTIL THE NEXT TWO BRANCHES: the API asks for a unit's or a person's certificate and
-    the signer believes its word about the door and the caller. sec/G4 takes the person's away (a person
-    proves their listed key), sec/G4a the board's (a station's signed run); then this function is gone.
+    """STEP 1's RULE FOR A BOARD, KEPT UNTIL sec/G4a: the API asks for a unit's certificate at the host's door
+    and the signer believes it. sec/G4a puts a station's signed run in its place; then this function is gone.
+    A PERSON's certificate is no longer given here, by no door and for no key (person_certificate above).
     As in step 1 it signs for who holds the API key, and for nobody else: the signer is given that key for
     this one function only (GS_API_KEY), and without it in the signer's environment the relay is shut."""
     import hmac
@@ -179,24 +241,23 @@ def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", c
         raise Refused("the relay is shut: the signer has no API key to ask for", 503)
     if not hmac.compare_digest(key.encode(), want.encode()):
         raise Refused("the API key is asked for here, as at the host's door", 401)
+    if role in certs.PERSON_ROLES or role in people.ROLES:
+        raise Refused("a person's certificate is given for a request signed with their listed SSH key "
+                      "(tools/operator-cert.sh); no key and no door buys it")
     if door:
-        if role != "operator" or not caller or name != caller:
-            raise Refused("through the page a person gets only their own certificate again (role operator, the "
-                          "name of the certificate shown); a new person's and every board's certificate are "
-                          "made at the ground station's host")
+        raise Refused("through the page no certificate is given on the API's word; a board's is made at the "
+                      "ground station's host")
     if role in HOST_ROLES:
         raise Refused(f"the role {role!r} is made at the host only, not by a request")
-    if role not in ("rig", "operator"):
-        raise Refused("role must be one of ('rig', 'operator')", 422)
+    if role != "rig":
+        raise Refused("role must be 'rig'", 422)
     if certs.reserved_name(name):
         raise Refused("device_id: a reserved name of the fleet, made at the host only")
-    days = int(os.environ.get("GS_PKI_DAYS", "90"))
-    if role == "operator":
-        days = min(days, int(os.environ.get("GS_PKI_OPERATOR_DAYS", "30")))
-    out = certs.issue(fleet, name, role, csr_pem, days=days)
-    store.log(fleet, "a certificate on the API's word (until sec/G4 and sec/G4a)",
-              f"{role} {name}" + (f", by the page as {caller}" if door else ", at the host's door"), True,
-              device_id=name, role=role, serial=out["serial"], not_before=out["not_before"],
+    if people.named_like(fleet, name) is not None:
+        raise Refused("device_id: this is a listed person's name; a unit has a name of its own")
+    out = certs.issue(fleet, name, role, csr_pem, days=int(os.environ.get("GS_PKI_DAYS", "90")))
+    store.log(fleet, "a board's certificate on the API's word (until sec/G4a)", f"{role} {name}, at the host's door",
+              True, device_id=name, role=role, serial=out["serial"], not_before=out["not_before"],
               not_after=out["not_after"])
     return out
 
@@ -217,10 +278,13 @@ def fleet_state(fleet: str) -> dict:
     out = {"fleet": fleet, "default": store.default_fleet() == fleet, "ca_name": certs.ca_common_name(ca),
            "ca_not_after": ca.not_valid_after_utc.isoformat(), "ca_names_its_key": certs.ca_names_its_key(fleet),
            "release_key": rel.exists(), "units": len(store.units(fleet)),
+           "people": len(people.everyone(fleet)),
            "keys_in_two_places": bool(s.get("keys_in_two_places")), "spare": s.get("spare", "none"),
            "notices": []}
     if out["keys_in_two_places"]:
         out["notices"].append(TWO_PLACES.replace("FLEET", fleet))
+    if not out["people"]:
+        out["notices"].append(NO_PEOPLE.replace("FLEET", fleet))
     if not out["ca_names_its_key"]:
         out["notices"].append(certs.CA_KEY_ID_NOTICE.replace("FLEET", fleet))
     return out
@@ -328,6 +392,38 @@ def web_cert(fleet: str, names: list[str], ips: list[str], out_dir: Path) -> Pat
               serial=out["serial"], not_before=out["not_before"], not_after=out["not_after"], names=sorted(set(dns)), addresses=sorted({"127.0.0.1", *ips}))
     _own(store.fleet_dir(fleet) / "log")
     return d
+
+
+def person_add(fleet: str, name: str, roles, key_line: str, another_key: bool = False) -> dict:
+    what = "a further key of a person" if another_key else "a person is listed"
+    try:
+        p = people.add(fleet, name, roles, key_line, another_key=another_key)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason, person=name if store.good_unit_name(name) else "")
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, person=name, roles=p["roles"], ssh_key=p["keys"][-1]["fingerprint"])
+    return p
+
+
+def person_roles(fleet: str, name: str, roles) -> dict:
+    try:
+        p = people.set_roles(fleet, name, roles)
+    except Refused as e:
+        store.log(fleet, "a person's roles", AT_THE_HOST, False, e.reason, person=name if store.good_unit_name(name) else "")
+        raise
+    store.log(fleet, "a person's roles", AT_THE_HOST, True, person=name, roles=p["roles"])
+    return p
+
+
+def person_remove(fleet: str, name: str, key_fingerprint: str = "") -> dict:
+    what = "a person's key is taken off the list" if key_fingerprint else "a person is taken off the list"
+    try:
+        p = people.remove(fleet, name, key_fingerprint)
+    except Refused as e:
+        store.log(fleet, what, AT_THE_HOST, False, e.reason, person=name if store.good_unit_name(name) else "")
+        raise
+    store.log(fleet, what, AT_THE_HOST, True, person=name, **({"ssh_key": key_fingerprint} if key_fingerprint else {}))
+    return p
 
 
 def ca_key_id(fleet: str) -> str:

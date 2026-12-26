@@ -20,7 +20,8 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from . import store
 from .store import Refused
 
-ROLES = ("rig", "operator", "gs", "station")
+ROLES = ("rig", "operator", "service", "gs", "station")
+PERSON_ROLES = ("operator", "service")     # a person's certificate: a caller's only, one role each
 GS_NAME = "fleet-gs"                  # the ground station's own name in its certificate
 WEB_NAME = "gs-web"                   # the page's own name in its certificate
 FLEET_DNS = "fleet.theia"
@@ -202,6 +203,10 @@ def load_request(csr_pem: str, name: str) -> x509.CertificateSigningRequest:
         raise Refused("csr: CN must equal the name asked for", 422)
     pub = csr.public_key()
     if isinstance(pub, ec.EllipticCurvePublicKey):
+        if _key_parameters_tag(csr.tbs_certrequest_bytes) != 0x06:
+            # The curve written out in numbers: the library reads that without a word and takes it for the
+            # curve the numbers look like. A fleet's key says its curve by its name, or it is not signed.
+            raise Refused("csr: the key must say its curve by its name (an object identifier), not in numbers", 422)
         if pub.curve.key_size < 256:
             raise Refused("csr: EC key below 256 bits", 422)
     elif isinstance(pub, rsa.RSAPublicKey):
@@ -210,6 +215,32 @@ def load_request(csr_pem: str, name: str) -> x509.CertificateSigningRequest:
     else:
         raise Refused("csr: EC P-256+ or RSA 3072+ keys only", 422)
     return csr
+
+
+def _der(b: bytes, i: int) -> tuple[int, int, int]:
+    """One DER element at `i`: its tag, where its content starts, where it ends."""
+    tag, n, j = b[i], b[i + 1], i + 2
+    if n & 0x80:
+        k = n & 0x7F
+        n, j = int.from_bytes(b[j:j + k], "big"), j + k
+    if j + n > len(b):
+        raise IndexError
+    return tag, j, j + n
+
+
+def _key_parameters_tag(request_info: bytes) -> int | None:
+    """The DER tag of the parameters of the key in a certificate request (CertificationRequestInfo):
+    0x06 for a curve named by its object identifier, 0x30 for one written out, None when there are none."""
+    try:
+        _, s, _ = _der(request_info, 0)            # CertificationRequestInfo
+        _, _, e = _der(request_info, s)            # version
+        _, _, e = _der(request_info, e)            # subject
+        _, s, _ = _der(request_info, e)            # subjectPublicKeyInfo
+        _, s, alg_end = _der(request_info, s)      # its algorithm
+        _, _, e = _der(request_info, s)            # the algorithm's object identifier
+        return None if e >= alg_end else _der(request_info, e)[0]
+    except IndexError:
+        return None
 
 
 def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int, extra_dns: tuple[str, ...] = (),
@@ -228,7 +259,7 @@ def issue(fleet: str, name: str, role: str, csr_pem: str, *, days: int, extra_dn
                          x509.NameAttribute(NameOID.ORGANIZATION_NAME, ORG),
                          x509.NameAttribute(NameOID.ORGANIZATIONAL_UNIT_NAME, role)])
     usage = ([ExtendedKeyUsageOID.SERVER_AUTH] if server_only
-             else [ExtendedKeyUsageOID.CLIENT_AUTH] if role == "operator"
+             else [ExtendedKeyUsageOID.CLIENT_AUTH] if role in PERSON_ROLES
              else [ExtendedKeyUsageOID.CLIENT_AUTH, ExtendedKeyUsageOID.SERVER_AUTH])
     cert = (x509.CertificateBuilder().subject_name(subject).issuer_name(ca_cert.subject).public_key(pub)
             .serial_number(x509.random_serial_number()).not_valid_before(now - dt.timedelta(minutes=5))

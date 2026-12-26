@@ -59,11 +59,12 @@ def fleets() -> dict:
 @router.post("/sign")
 def sign(req: SignRequest, x_gs_door: str = Header(default=""), x_gs_caller: str = Header(default=""),
          x_gs_fleet: str = Header(default="")) -> dict:
-    """A unit's or a person's certificate, asked of the signer with the page's marks as they came.
+    """A board's certificate at the host's door, asked of the signer with the page's marks as they came.
 
-    STEP 1's RULE, UNTIL sec/G4 AND sec/G4a: the signer still takes the API's word for the door and the caller
-    (signer.relay_sign). Then a person proves their own listed key and a board is asked for by a station's
-    signed run, and this route is gone."""
+    STEP 1's RULE FOR A BOARD, UNTIL sec/G4a: the signer still takes the API's word here (signer.relay_sign);
+    then a board is asked for by a station's signed run, and this route is gone. A PERSON's certificate is not
+    given here any more, by no door and for no key: a person proves their listed SSH key at the page's open
+    place (tools/operator-cert.sh, POST /vault/person-certificate), and the signer answers them itself."""
     return vault_client.ask("POST", "/v1/relay-sign", {
         "fleet": x_gs_fleet, "device_id": req.device_id, "csr_pem": req.csr_pem, "role": req.role,
         "door": x_gs_door, "caller": x_gs_caller}, with_key=True)
