@@ -19,6 +19,35 @@ from test_release import a_manifest, release_request, verifies
 ANY = ["app-*", "ivx-image-*"]          # the names the older tests' updates carry
 
 
+def header_of(name: str) -> bytes:
+    """An update's header.tar.gz whose header-info names it `name`, as the update tool writes it."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for n, data in (("header-info", json.dumps({"payloads": [{"type": "theia-swp"}], "artifact_provides": {
+                "artifact_name": name}, "artifact_depends": {"device_type": ["t"]}}).encode()),
+                        ("headers/0000/type-info", b'{"type":"theia-swp"}')):
+            info = tarfile.TarInfo(n); info.size = len(data); t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def update_of(name: str, header_name: str | None = None) -> tuple[bytes, bytes]:
+    """(manifest, header) of an update called `name`; its header may say another name."""
+    import hashlib
+    header = header_of(header_name or name)
+    lines = a_manifest(name).decode().splitlines()
+    lines = [x for x in lines if not x.endswith("  header.tar.gz")] + [f"{hashlib.sha256(header).hexdigest()}  header.tar.gz"]
+    return ("\n".join(lines) + "\n").encode(), header
+
+
+def tool_signs(fleets, fleet: str, name: str, header_name: str | None = None, header: bytes | None = None,
+               who: str = "builder", key: str = "tool"):
+    m, h = update_of(name, header_name)
+    text, sig = release_request(fleets[key], fleet, who, m, artifact=name)
+    return m, signer.release_signature(fleet, text, sig, m, h if header is None else header)
+
+
 @pytest.fixture
 def fleets(vault, tmp_path):
     """dev (development) and prod (production), each with rita (release); the build tool's key."""
@@ -129,9 +158,7 @@ def test_tool_remove_and_person_remove_do_not_cross(fleets):
 
 def test_a_tool_signs_a_release_of_a_development_fleet(fleets):
     signer.tool_add("dev", "builder", fleets["tool_pub"], ANY)
-    m = a_manifest("ivx-image-1.0-arm64")
-    text, sig = release_request(fleets["tool"], "dev", "builder", m, artifact="ivx-image-1.0-arm64")
-    out = signer.release_signature("dev", text, sig, m)
+    m, out = tool_signs(fleets, "dev", "ivx-image-1.0-arm64")
     assert verifies("dev", m, out)
     row = store.log_lines("dev")[-1]
     assert (row["what"], row["for"], row["result"]) == ("a release signature", "release tool builder", "given")
@@ -199,15 +226,38 @@ IVX = ["first-20[0-9]*", "vm1-20[0-9]*", "pi4-20[0-9]*", "ivx-trial-*"]
 def test_a_tool_signs_only_names_its_patterns_allow(fleets):
     signer.tool_add("dev", "builder", fleets["tool_pub"], IVX)
     for name in ("first-20261226-1", "vm1-2026.12.26", "pi4-20270101", "ivx-trial-20261226161540"):
-        m = a_manifest()
-        text, sig = release_request(fleets["tool"], "dev", "builder", m, artifact=name)
-        assert verifies("dev", m, signer.release_signature("dev", text, sig, m)), name
+        m, out = tool_signs(fleets, "dev", name)
+        assert verifies("dev", m, out), name
     for name in ("x", "first-19991231", "vm2-2026", "ivx-trial", "app-1.2.3-arm64", "FIRST-2026"):
-        m = a_manifest()
-        text, sig = release_request(fleets["tool"], "dev", "builder", m, artifact=name)
         with pytest.raises(Refused, match=f"may sign only updates named .*; '{name}' is not one"):
-            signer.release_signature("dev", text, sig, m)
+            tool_signs(fleets, "dev", name)
         assert store.log_lines("dev")[-1]["result"] == "refused"
+
+
+def test_the_name_checked_is_the_one_the_header_gives(fleets):
+    """theia's case: the text says a listed name, the update's header another. A board installs the header's."""
+    signer.tool_add("dev", "builder", fleets["tool_pub"], IVX)
+    with pytest.raises(Refused, match="the update's header names it 'anything-the-tool-wants'"):
+        tool_signs(fleets, "dev", "first-20261226-1", header_name="anything-the-tool-wants")
+    # a header that is not the one the manifest lists
+    with pytest.raises(Refused, match="not the one the manifest lists"):
+        tool_signs(fleets, "dev", "first-20261226-1", header=header_of("first-20261226-1") + b"\0")
+    # no header at all, from a tool
+    with pytest.raises(Refused, match="header: the update's header.tar.gz"):
+        tool_signs(fleets, "dev", "first-20261226-1", header=b"")
+    # a header that is no header, though listed
+    m, out = tool_signs(fleets, "dev", "first-20261226-1")                           # control
+    assert verifies("dev", m, out)
+
+
+def test_a_person_who_sends_the_header_is_held_to_it_too(fleets):
+    m, h = update_of("app-1.0", header_name="app-2.0")
+    text, sig = release_request(fleets["rita"], "dev", "rita", m, artifact="app-1.0")
+    with pytest.raises(Refused, match="header names it 'app-2.0'"):
+        signer.release_signature("dev", text, sig, m, h)
+    m, h = update_of("app-1.0")
+    text, sig = release_request(fleets["rita"], "dev", "rita", m, artifact="app-1.0")
+    assert verifies("dev", m, signer.release_signature("dev", text, sig, m, h))       # control
 
 
 def test_a_person_signs_any_name(fleets):
@@ -220,17 +270,16 @@ def test_a_tool_without_patterns_signs_nothing(fleets):
     """A tool listed before patterns existed has none: it signs nothing until tool-names gives it some."""
     signer.tool_add("dev", "builder", fleets["tool_pub"], ["ivx-trial-*"])
     p = people.get("dev", "builder"); p.pop("names"); people._write("dev", p)
-    m = a_manifest()
-    text, sig = release_request(fleets["tool"], "dev", "builder", m, artifact="ivx-trial-1")
     with pytest.raises(Refused, match="it has none"):
-        signer.release_signature("dev", text, sig, m)
+        tool_signs(fleets, "dev", "ivx-trial-1")
     signer.tool_names("dev", "builder", ["ivx-trial-*"])                                  # control
-    text, sig = release_request(fleets["tool"], "dev", "builder", m, artifact="ivx-trial-1")
-    assert verifies("dev", m, signer.release_signature("dev", text, sig, m))
+    m, out = tool_signs(fleets, "dev", "ivx-trial-1")
+    assert verifies("dev", m, out)
     assert store.log_lines("dev")[-1]["for"] == "release tool builder"
 
 
-@pytest.mark.parametrize("bad", ["*", "??*", "a*", "[0-9]*x", "ivx-*/..", "ivx *", "", "x" * 101])
+@pytest.mark.parametrize("bad", ["*", "??*", "a*", "[0-9]*x", "ivx-*/..", "ivx *", "", "x" * 101,
+                                 "*-*-*-*", "*.*.*.*", "*1*2*3*", "iv*-trial", "ab[0-9]-*"])
 def test_patterns_that_match_nearly_everything_or_are_not_names_are_refused(fleets, bad):
     with pytest.raises(Refused, match="names:"):
         signer.tool_add("dev", "builder", fleets["tool_pub"], [bad])

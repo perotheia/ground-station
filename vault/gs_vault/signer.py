@@ -38,6 +38,7 @@ PERSON_PURPOSE = "person-certificate"
 MAX_TEXT = 8192                                  # a signed text is small: a request, not a file
 RELEASE_PURPOSE = "release-signature"
 MAX_MANIFEST = 65536                             # an update's manifest: a line for each of its parts
+MAX_HEADER = 65536                               # an update's header.tar.gz (its info, type and state scripts)
 _MANIFEST_LINE = re.compile(r"[0-9a-f]{64}  [^\x00-\x1f\x7f]{1,512}")
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}")
 OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
@@ -274,7 +275,32 @@ def release_public_key(fleet: str) -> dict:
     return out
 
 
-def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) -> dict:
+def the_headers_name(manifest: bytes, header: bytes) -> str:
+    """The update's real name: from its header.tar.gz, which must be the one the manifest lists."""
+    import hashlib
+    import io
+    import tarfile
+    if not header or len(header) > MAX_HEADER:
+        raise Refused("header: the update's header.tar.gz, at most 64 KiB", 413 if header else 422)
+    want = next((x[:64] for x in manifest.decode("ascii").split("\n") if x[66:] == "header.tar.gz"), "")
+    if hashlib.sha256(header).hexdigest() != want:
+        raise Refused("the header is not the one the manifest lists")
+    # read here: the signer has no part of the module that reads or writes whole update files
+    try:
+        with tarfile.open(fileobj=io.BytesIO(header), mode="r:gz") as h:
+            m = h.getmember("header-info")
+            if not m.isfile() or m.size > MAX_HEADER:
+                raise ValueError("header-info")
+            info = json.load(h.extractfile(m))
+        name = (info.get("artifact_provides") or {}).get("artifact_name") or info.get("artifact_name") or ""
+    except (tarfile.TarError, OSError, EOFError, KeyError, AttributeError, TypeError, ValueError):
+        raise Refused("header: not an update's header (header-info in header.tar.gz)", 422) from None
+    if not isinstance(name, str) or not name:
+        raise Refused("header: it names no update (artifact_name)", 422)
+    return name
+
+
+def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, header: bytes = b"") -> dict:
     """The fleet's release key signs an update's manifest, for a person with the role release who signed
     exactly this manifest's checksum, for this fleet and this update's name, with their listed SSH key.
     For nobody else: no key of the ground station, no service's or station's certificate, no door.
@@ -291,15 +317,21 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) 
         artifact, want = f.get("artifact"), f.get("manifest_sha256")
         if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact):
             raise Refused("artifact: the update's name, in the signed text", 422)
+        a_manifest(manifest)
+        import hashlib
+        if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
+            raise Refused("the manifest is not the one whose checksum this person signed")
+        # The name a board installs is the header's. A build tool sends the header, so that its patterns are
+        # checked against that name and not only against the name it writes; a person may send it too.
+        if header or people.is_tool(person):
+            real = the_headers_name(manifest, header)
+            if real != artifact:
+                raise Refused(f"the update's header names it {real!r}, the signed text {artifact!r}")
         if not people.may_sign(person, artifact):
             pats = person.get("names") or []
             raise Refused(f"the build tool {person['name']!r} may sign only updates named "
                           + (" or ".join(repr(x) for x in pats) if pats else "by patterns listed with it, and it has "
                              "none (vaultctl tool-names)") + f"; {artifact!r} is not one")
-        a_manifest(manifest)
-        import hashlib
-        if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
-            raise Refused("the manifest is not the one whose checksum this person signed")
         kf = store.fleet_dir(fleet) / "release" / "release.key"
         if not kf.exists():
             raise Refused(f"the fleet {fleet!r} has no release key", 409)

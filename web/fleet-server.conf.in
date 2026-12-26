@@ -101,11 +101,11 @@ server {
     }
 
     # THE SECOND OPEN PLACE: a release signature, as above, for the signer's route of that name and nothing
-    # else. Its body is larger (the update's manifest, base64, up to the signer's own limit).
+    # else. Its body is larger (the update's manifest and header, base64, up to the signer's own limits).
     location = /vault/release-signature {
         if ($request_method != POST) { return 405; }
         limit_req zone=gs_person burst=10 nodelay;
-        client_max_body_size 128k;
+        client_max_body_size 256k;
         proxy_pass http://gs-vault:8080/v1/release-signature;
         proxy_set_header Host gs-vault;
         proxy_set_header X-GS-Fleet "@FLEET@";

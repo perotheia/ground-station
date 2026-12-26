@@ -167,7 +167,8 @@ def main(argv: list[str] | None = None) -> int:
     text = json.dumps({"purpose": PURPOSE, "fleet": fleet, "time": int(time.time()), "nonce": secrets.token_urlsafe(24),
                        "name": person, "artifact": artifact, "manifest_sha256": digest})
     print(f"release-sign: {artifact} for the fleet {fleet}: manifest sha256 {digest}; signing as {person}", file=sys.stderr)
-    body = {"text": text, "signature": ssh_sign(text), "manifest": base64.b64encode(manifest).decode()}
+    body = {"text": text, "signature": ssh_sign(text), "manifest": base64.b64encode(manifest).decode(),
+            "header": base64.b64encode(update.read_header(a.file)).decode()}     # the name a board installs
     base = a.api or os.environ.get("GS_API", "https://localhost:8088")
     if base.lower().startswith("https://"):
         answer = open_place(base, body)                 # the page's open place: no certificate asked

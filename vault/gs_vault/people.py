@@ -145,16 +145,17 @@ _NAME_PATTERN = re.compile(r"(?:[A-Za-z0-9._+*?-]|\[[A-Za-z0-9-]{1,20}\])+")    
 
 
 def name_patterns(names) -> list[str]:
-    """The update names a build tool may sign, as globs (*, ? and a range such as [0-9]). Each keeps at least three
-    characters that are not a wildcard, so that '*' or '??*' cannot stand for everything."""
+    """The update names a build tool may sign, as globs (*, ? and a range such as [0-9]). Each begins with three
+    characters that are no wildcard (a prefix, as 'ivx-*'), so that '*' or '*-*-*' cannot stand for nearly all."""
     names = sorted(set(names or ()))
     if not names or len(names) > MAX_NAMES:
         raise Refused(f"names: one to {MAX_NAMES} patterns of the update names the tool may sign, as 'ivx-*'", 422)
     for n in names:
         if not isinstance(n, str) or len(n) > 100 or not _NAME_PATTERN.fullmatch(n):
             raise Refused(f"names: {n!r} is no pattern of an update's name (letters, digits, . _ + - and * ? [0-9])", 422)
-        if len(re.sub(r"\[[^]]*\]|[*?]", "", n)) < 3:
-            raise Refused(f"names: {n!r} would match nearly every name: keep three characters that are no wildcard", 422)
+        if len(re.match(r"[^*?\[]*", n).group(0)) < 3:
+            raise Refused(f"names: {n!r} would match too many names: begin with three characters that are no "
+                          "wildcard, as 'ivx-*'", 422)
     return names
 
 

@@ -482,7 +482,7 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     released = serving.pop("= /vault/release-signature")
     assert "gs-ask-the-signer.conf" not in released and "GS_API_KEY" not in released and "gs-api" not in released
     assert re.findall(r"proxy_pass\s+(\S+);", released) == ["http://gs-vault:8080/v1/release-signature"]
-    for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 128k;",
+    for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 256k;",
                  'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";', 'proxy_set_header X-Client-Cert "";'):
         assert line in released, line
     # everywhere else the no comes first, in the location, and before the signer is asked
@@ -797,19 +797,33 @@ def test_the_station_tool_provisions_through_the_real_door(door, tmp_path, monke
 RELEASE = "/vault/release-signature"
 
 
+def _header_of(name: str) -> bytes:
+    """An update's header.tar.gz naming it `name`."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        data = json.dumps({"artifact_provides": {"artifact_name": name}, "artifact_depends": {"device_type": ["t"]}}).encode()
+        info = tarfile.TarInfo("header-info"); info.size = len(data); t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
 def _release_body(keyfile: Path, fleet: str, name: str, manifest: bytes | None = None, **over) -> dict:
-    """What tools/release-sign.py posts: the signed text, its SSH signature, the manifest (base64)."""
+    """What tools/release-sign.py posts: the signed text, its SSH signature, the manifest and the header (base64)."""
     import base64
     import hashlib
     import secrets
-    manifest = manifest or "".join(f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  {p}\n"
-                                   for p in ("data/0000/app.tar.gz", "header.tar.gz", "version")).encode()
+    header = _header_of("app-1.0-arm64")
+    manifest = manifest or ("".join(f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  {p}\n"
+                                    for p in ("data/0000/app.tar.gz", "version"))
+                            + f"{hashlib.sha256(header).hexdigest()}  header.tar.gz\n").encode()
     text = json.dumps({"purpose": "release-signature", "fleet": fleet, "time": int(time.time()),
                        "nonce": secrets.token_urlsafe(18), "name": name, "artifact": "app-1.0-arm64",
                        "manifest_sha256": hashlib.sha256(manifest).hexdigest(), **over})
     sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(keyfile), "-n", "theia-vault-release-signature"],
                          input=text.encode(), capture_output=True, check=True).stdout.decode()
-    return {"text": text, "signature": sig, "manifest": base64.b64encode(manifest).decode()}
+    return {"text": text, "signature": sig, "manifest": base64.b64encode(manifest).decode(),
+            "header": base64.b64encode(header).decode()}
 
 
 @pytest.fixture(scope="module")
@@ -863,7 +877,7 @@ def test_the_release_open_place_gives_nothing_else(door, releasers):
     assert status in (403, 422) and "cert_pem" not in answer and "signature\"" not in answer, (status, answer)
     for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
         assert _send(door, method, RELEASE)[0] == 405, method
-    assert _send(door, "POST", RELEASE, b"x" * 140000)[0] == 413
+    assert _send(door, "POST", RELEASE, b"x" * 270000)[0] == 413
     # a caller's own headers change nothing
     body = _release_body(releasers["tool"], "another-fleet", "builder")
     assert _send(door, "POST", RELEASE, body, headers={"X-GS-Fleet": "another-fleet", "X-GS-Key": DOOR_KEY})[0] == 403

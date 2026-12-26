@@ -133,6 +133,7 @@ def person_certificate(req: PersonRequest, x_gs_fleet: str = Header(default=""))
 
 class ReleaseRequest(PersonRequest):
     manifest: str = Field(max_length=90000)                  # the update's manifest, base64
+    header: str = Field(default="", max_length=90000)        # its header.tar.gz, base64 (a build tool must send it)
 
 
 @app.post("/v1/release-signature")
@@ -143,7 +144,11 @@ def release_signature(req: ReleaseRequest, x_gs_fleet: str = Header(default=""))
         manifest = base64.b64decode(req.manifest, validate=True)
     except (binascii.Error, ValueError):
         raise Refused("manifest: not base64", 422) from None
-    return signer.release_signature(_fleet(x_gs_fleet), req.text.encode(), req.signature, manifest)
+    try:
+        header = base64.b64decode(req.header, validate=True)
+    except (binascii.Error, ValueError):
+        raise Refused("header: not base64", 422) from None
+    return signer.release_signature(_fleet(x_gs_fleet), req.text.encode(), req.signature, manifest, header)
 
 
 @app.get("/v1/release-key")
