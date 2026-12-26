@@ -36,11 +36,10 @@ MENDER_SERVER_DIR=~/fleet/mender-server MENDER_SECRETS_FILE=~/fleet/secrets/mend
   MENDER_BIND="127.0.0.1 $TS_IP" FLEET_TLS_NAMES="$TS_IP $(hostname)" ground-station/mender/server/up.sh up
 (umask 077; openssl rand -hex 16 > secrets/mender_admin_pass)
 MENDER_SERVER_DIR=~/fleet/mender-server MENDER_SECRETS_FILE=~/fleet/secrets/mender-server.env \
-  ground-station/mender/server/up.sh user fleet-admin@perotheia.local "$(cat secrets/mender_admin_pass)"
-# a personal access token for gs-api (90 days): log in, POST /api/management/v1/useradm/settings/tokens
-jwt=$(curl -sk -u "fleet-admin@perotheia.local:$(cat secrets/mender_admin_pass)" -X POST https://localhost/api/management/v1/useradm/auth/login)
-(umask 077; curl -sk -H "Authorization: Bearer $jwt" -H 'Content-Type: application/json' -X POST \
-   -d '{"name":"gs-api","expires_in":7776000}' https://localhost/api/management/v1/useradm/settings/tokens > secrets/mender_pat)
+  ground-station/mender/server/up.sh user fleet-admin@perotheia.local secrets/mender_admin_pass
+# a personal access token for gs-api (90 days)
+MENDER_SERVER_DIR=~/fleet/mender-server ground-station/mender/server/up.sh token fleet-admin@perotheia.local \
+  secrets/mender_admin_pass secrets/mender_pat
 
 # 2. secrets + the GS environment
 (umask 077; ssh-keygen -q -t ed25519 -N "" -C fleet-gs@$(hostname) -f secrets/fleet_ssh
@@ -98,6 +97,8 @@ gw theia-runtime/; gw theia-runtime/provisioning/artifact-verify-key.pem; gw the
 docker ps --format '{{.Ports}}' | grep -oE '[0-9.]+:[0-9]+->' | sort -u   # 443 on MENDER_BIND, 8088 on GS_BIND, 9000 on 127.0.0.1
 ```
 And from another machine of the host's local network: neither 80, 443, 8088 nor 9000 answers on the host's address there.
+
+Every container has the rule to start again with the host; that a reboot brings all of it back is not tried yet.
 
 ## Day to day
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):

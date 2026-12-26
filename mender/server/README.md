@@ -15,8 +15,8 @@ it calls this script.
 ```sh
 export MENDER_BIND="127.0.0.1 <VPN address>"   # where the gateway answers; kept for later calls
 mender/server/up.sh up                    # clone (if needed) + compose up -d
-mender/server/up.sh user <email> <pass>   # create the initial admin
-mender/server/up.sh token <email> <pass>  # mint a PAT, print `export MENDER_TOKEN=…`
+mender/server/up.sh user <email> <file>   # the file holds the password; create the initial admin
+mender/server/up.sh token <email> <file> <out>  # mint a PAT into the file <out>
 mender/server/up.sh down                  # compose down
 mender/server/up.sh reset                 # wipe the server's state volumes, keep the images
 ```
