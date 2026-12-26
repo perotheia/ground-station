@@ -355,7 +355,10 @@ def bound_mender(cls):
 
         @_bound
         def preauthorize(self, identity_data, *a, **k):
-            check([(identity_data or {}).get("device_id")], serve=True, new_ok=True)
+            # The register first, then the update server: a unit is told to Mender only once it is in a
+            # register and active (its board certificate entered it). Not at the host's door either: a unit
+            # that no station's run brought in is not one of the fleet's, whoever knows its key.
+            check([(identity_data or {}).get("device_id")], serve=True)
             return super().preauthorize(identity_data, *a, **k)
 
         # note

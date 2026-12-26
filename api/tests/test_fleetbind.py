@@ -225,12 +225,14 @@ def test_every_changing_call_at_the_update_server_is_bound(server, who):
                 assert bool(server.sent) == want, f"{who}: {call} on {unit}: left the API: {server.sent}"
 
 
-def test_a_new_unit_is_brought_in_at_the_host_and_by_no_person(server):
-    """Since sec/G4a a board comes into a fleet by a station's run. A person by the page brings none in, of
-    whichever fleet (until sec/G4a a person of the station's first fleet could)."""
+def test_the_update_server_is_told_a_unit_only_once_it_is_in_a_register(server):
+    """Since sec/G4a a board comes into a fleet by a station's run, which enters it into the register. The update
+    server is told of a unit (preauthorize) only after that: a unit in no register is refused for everybody, the
+    host's door included (until the nuc test of 26 December the host could preauthorize any device id). A
+    person by the page tells it of no unit of another fleet."""
     from gs_api import fleetbind
     for who, fleet in CALLERS.items():
-        for unit, want in [("car-new", fleet is None),                       # in no register yet
+        for unit, want in [("car-new", False),                               # in no register yet: nobody
                            ("car-a1", fleet in (None, MAIN)),                # there already, active: its own fleet, the host
                            ("car-b1", fleet in (None, SECOND)),
                            ("car-gone", False),                              # revoked: nobody
