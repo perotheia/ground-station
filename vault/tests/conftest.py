@@ -17,6 +17,7 @@ from cryptography.x509.oid import NameOID
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 PEM = serialization.Encoding.PEM
+RELAY_KEY = "the-api-key-of-this-test"
 
 
 @pytest.fixture(autouse=True)
@@ -25,6 +26,7 @@ def vault(tmp_path, monkeypatch):
     v.mkdir(mode=0o700)
     monkeypatch.setenv("GS_VAULT_DIR", str(v))
     monkeypatch.setenv("GS_WEB_TLS_DIR", str(tmp_path / "web-tls"))
+    monkeypatch.setenv("GS_API_KEY", RELAY_KEY)       # for step 1's relay alone, until sec/G4a
     for var in ("MENDER_SERVER", "MENDER_SERVER_HOST", "GS_RESERVED_NAMES", "GS_PKI_DAYS", "GS_PKI_OPERATOR_DAYS"):
         monkeypatch.delenv(var, raising=False)
     return v

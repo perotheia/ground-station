@@ -54,7 +54,7 @@ def signed_text(text: bytes, purpose: str, fleet: str, fresh_s: int = FRESH_S) -
     t, nonce = f.get("time"), f.get("nonce")
     if not isinstance(t, int) or isinstance(t, bool):
         raise Refused("time: seconds since 1970, a whole number", 422)
-    if not isinstance(nonce, str) or not NONCE_RE.match(nonce):
+    if not isinstance(nonce, str) or not NONCE_RE.fullmatch(nonce):
         raise Refused("nonce: 16 to 64 letters, digits, - or _", 422)
     now = time.time()
     if t > now + AHEAD_S or t < now - fresh_s:
@@ -69,10 +69,22 @@ def _b64(s: str, what: str) -> bytes:
         raise Refused(f"{what}: not base64", 422) from None
 
 
-def struck(fleet: str) -> set[str]:
-    """Serials of certificates that the fleet owner struck (one hex number a line)."""
+def struck(fleet: str) -> set[int]:
+    """Serials of certificates that the fleet owner struck: one hexadecimal number a line, in any form that
+    openssl or a person writes it (1a2b, 0x1A2B, 1A:2B, with noughts in front), then free words. They are
+    compared as NUMBERS. A line that is no number is not passed over: nobody is let in until it is mended,
+    because a strike that silently strikes nothing is the worse fault."""
     f = store.fleet_dir(fleet) / "register" / "struck"
-    return {x.split()[0].lower() for x in f.read_text().splitlines() if x.strip()} if f.exists() else set()
+    out: set[int] = set()
+    for line in (f.read_text().splitlines() if f.exists() else []):
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        word = line.split()[0].replace(":", "").lower().removeprefix("0x")
+        if not re.fullmatch(r"[0-9a-f]+", word):
+            raise Refused(f"the list of struck certificates of the fleet {fleet!r} has a line that is no serial "
+                          f"number ({line.strip()[:20]!r}): nobody is let in until the fleet owner mends it", 503)
+        out.add(int(word, 16))
+    return out
 
 
 def check_certificate(fleet: str, cert_pem: str) -> tuple[x509.Certificate, dict]:
@@ -87,7 +99,7 @@ def check_certificate(fleet: str, cert_pem: str) -> tuple[x509.Certificate, dict
     now = store.now()
     if not cert.not_valid_before_utc <= now <= cert.not_valid_after_utc:
         raise Refused("the certificate is not in its time")
-    if certs.serial_hex(cert) in struck(fleet):
+    if cert.serial_number in struck(fleet):
         raise Refused("the certificate is struck")
     role, name = certs.role_of(cert)
     if not role or not name:
@@ -154,10 +166,19 @@ def renew(fleet: str, text: bytes, signature_b64: str, cert_pem: str, **_kw) -> 
 
 
 @_logged("a certificate on the API's word (until sec/G4 and sec/G4a)")
-def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", caller: str = "", **_kw) -> dict:
+def relay_sign(fleet: str, name: str, role: str, csr_pem: str, door: str = "", caller: str = "", *, key: str = "",
+               **_kw) -> dict:
     """STEP 1's RULE, KEPT UNTIL THE NEXT TWO BRANCHES: the API asks for a unit's or a person's certificate and
     the signer believes its word about the door and the caller. sec/G4 takes the person's away (a person
-    proves their listed key), sec/G4a the board's (a station's signed run); then this function is gone."""
+    proves their listed key), sec/G4a the board's (a station's signed run); then this function is gone.
+    As in step 1 it signs for who holds the API key, and for nobody else: the signer is given that key for
+    this one function only (GS_API_KEY), and without it in the signer's environment the relay is shut."""
+    import hmac
+    want = os.environ.get("GS_API_KEY", "")
+    if not want:
+        raise Refused("the relay is shut: the signer has no API key to ask for", 503)
+    if not hmac.compare_digest(key.encode(), want.encode()):
+        raise Refused("the API key is asked for here, as at the host's door", 401)
     if door:
         if role != "operator" or not caller or name != caller:
             raise Refused("through the page a person gets only their own certificate again (role operator, the "
@@ -252,7 +273,9 @@ def fleet_new(fleet: str) -> dict:
         raise Refused(f"a CA of the name {name!r} is in the vault already", 409)
     _lay_out(incoming, ca_key, ca_crt, *certs.new_release_key_files())
     _own(incoming)
+    store.sync_tree(incoming)
     os.rename(incoming, store.root() / fleet)      # from here the signer has the fleet
+    store.sync_dir(store.root())
     store.set_default_fleet_if_none(fleet)
     store.log(fleet, "a new fleet: its CA and its release key", AT_THE_HOST, True, ca_name=name)
     _own(store.root() / fleet)
@@ -423,7 +446,9 @@ def move_in(fleet: str, ca_from: Path, release_from: Path | None, units: list[di
     (incoming / "state.json").write_text(json.dumps({"keys_in_two_places": True, "moved_in": store.now().isoformat(
         timespec="seconds")}, indent=1, sort_keys=True) + "\n")
     _own(incoming)
+    store.sync_tree(incoming)      # every key is on the disk before the fleet exists
     os.rename(incoming, store.root() / fleet)      # one step: from here the signer has the fleet
+    store.sync_dir(store.root())
     store.set_default_fleet_if_none(fleet)
     store.log(fleet, "the move into the vault: the CA and the release key from before", AT_THE_HOST, True,
               ca_name=name, units=len(units), release_key=plan["release_key"])
@@ -450,14 +475,24 @@ def move_finish(fleet: str, ca_from: Path, release_from: Path | None) -> list[st
             if not certs.same_public_key(a, b):
                 store.log(fleet, what, AT_THE_HOST, False, f"{old.name} at the old place is another key")
                 raise Refused(f"{old} is not this fleet's key; nothing was removed", 409)
+        elif not (old.parent / MOVED_NOTE).exists():
+            # not there, and no note of an earlier finish beside it: this is not the old place, and the key
+            # still lies where it was
+            store.log(fleet, what, AT_THE_HOST, False, f"{old.name} is not at the place named")
+            raise Refused(f"{old} is not there, and no finish was begun at that place: it is not this fleet's "
+                          "old place. Nothing was removed and the move is not finished", 409)
+    store.sync_tree(d)             # the vault's copy is on the disk before the other one goes
     gone = []
     for old, _ in pairs:
-        if old.exists():
-            old.unlink()
-            gone.append(str(old))
+        # the note first: a finish that is cut off after it is known as begun at this place
         (old.parent / MOVED_NOTE).write_text(
             f"The private key that lay here is in the ground station's security vault, fleet {fleet!r}, "
             f"since {store.now().date().isoformat()}. The public files beside this note are as they were.\n")
+        store.sync_dir(old.parent)
+        if old.exists():
+            old.unlink()
+            store.sync_dir(old.parent)
+            gone.append(str(old))
     store.set_state(fleet, keys_in_two_places=False, move_finished=store.now().isoformat(timespec="seconds"))
     store.log(fleet, what, AT_THE_HOST, True, removed=len(gone))
     _own(d)

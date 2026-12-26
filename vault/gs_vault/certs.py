@@ -40,9 +40,8 @@ CA_KEY_ID_NOTICE = ("the fleet CA's certificate names no key (it was made before
 
 
 def well_formed(name: str) -> bool:
-    """Letters, digits, . _ - ; no dot at the end and no empty label: `name.` is the same DNS name as `name`,
-    so a trailing dot would walk past every reserved name."""
-    return bool(store.UNIT_RE.match(name)) and not name.endswith(".") and ".." not in name
+    """A name a certificate may carry (store.good_unit_name: the whole text, no dot at the end, no empty label)."""
+    return store.good_unit_name(name)
 
 
 def _page_names() -> set[str]:

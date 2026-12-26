@@ -11,7 +11,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from conftest import csr_for, new_key, signed
+from conftest import RELAY_KEY, csr_for, new_key, signed
 from gs_vault import certs, signer, store
 from gs_vault.store import Refused
 
@@ -154,7 +154,7 @@ def test_a_renewal_is_for_the_same_name_and_role_only(station):
 def test_a_board_or_a_person_renews_nothing_and_the_pages_certificate_is_the_hosts(station, tmp_path):
     for role in ("rig", "operator"):
         key, csr = csr_for(f"{role}-1")
-        cert = signer.relay_sign("a", f"{role}-1", role, csr)["cert_pem"]
+        cert = signer.relay_sign("a", f"{role}-1", role, csr, key=RELAY_KEY)["cert_pem"]
         text, sig = renewal(key, name=f"{role}-1")
         with pytest.raises(Refused, match="a service's or a station's"):
             signer.renew("a", text, sig, cert)
@@ -189,13 +189,88 @@ def test_the_memory_of_used_requests_forgets_what_is_too_old_to_pass_anyway(stat
 
 def test_step_1s_rule_holds_while_the_api_still_carries_a_units_and_a_persons_request(station):
     """Until sec/G4 and sec/G4a: the same answers as step 1's route, now given by the signer."""
-    ok = signer.relay_sign("a", "unit-7", "rig", csr_for("unit-7")[1])
+    ok = signer.relay_sign("a", "unit-7", "rig", csr_for("unit-7")[1], key=RELAY_KEY)
     assert ok["role"] == "rig" and store.log_lines("a")[-1]["for"] == "rig unit-7, at the host's door"
-    assert signer.relay_sign("a", "ada", "operator", csr_for("ada")[1], door="page", caller="ada")["role"] == "operator"
+    assert signer.relay_sign("a", "ada", "operator", csr_for("ada")[1], door="page", caller="ada", key=RELAY_KEY)["role"] == "operator"
     for name, role, door, caller in (("bob", "operator", "page", "ada"), ("unit-8", "rig", "page", "ada"),
                                      ("ada", "operator", "page", ""), ("fleet-gs", "gs", "", ""),
                                      ("station-9", "station", "", ""), ("gs-web", "rig", "", ""),
                                      ("localhost", "operator", "", "")):
         with pytest.raises(Refused):
-            signer.relay_sign("a", name, role, csr_for(name)[1], door=door, caller=caller)
+            signer.relay_sign("a", name, role, csr_for(name)[1], door=door, caller=caller, key=RELAY_KEY)
         assert store.log_lines("a")[-1]["result"] == "refused"
+
+
+def test_the_relay_signs_for_who_holds_the_api_key_and_for_nobody_else(station, monkeypatch):
+    """theia's review: without this, whatever stands on the signer's network had an operator's certificate
+    for the asking. As in step 1, the key is asked for; with no key in the signer's hands the relay is shut."""
+    for key in ("", "another-key", RELAY_KEY + "x", RELAY_KEY[:-1]):
+        with pytest.raises(Refused) as e:
+            signer.relay_sign("a", "mallory", "operator", csr_for("mallory")[1], key=key)
+        assert e.value.status == 401 and store.log_lines("a")[-1]["result"] == "refused"
+    monkeypatch.delenv("GS_API_KEY")
+    with pytest.raises(Refused) as e:
+        signer.relay_sign("a", "unit-1", "rig", csr_for("unit-1")[1], key="")
+    assert e.value.status == 503
+    assert not [r for r in signer.issued("a") if r.get("device_id") in ("mallory", "unit-1")]
+
+
+@pytest.mark.parametrize("name", ["fleet-gs\n", "gs-web\n", "docker.mender.io\n", "unit-1\n", "\nunit-1", "unit\n-1"])
+@pytest.mark.parametrize("role", ["rig", "operator"])
+def test_a_name_with_a_line_break_is_not_a_name(station, name, role):
+    """A pattern's `$` matches before a line end: "fleet-gs" with a line break behind it walked past the
+    reserved names. The whole text must be the name."""
+    from conftest import new_key
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.x509.oid import NameOID
+    key = new_key()
+    csr = (x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)]))
+           .sign(key, hashes.SHA256()).public_bytes(certs.PEM).decode())
+    before = len(signer.issued("a"))
+    with pytest.raises(Refused):
+        signer.relay_sign("a", name, role, csr, key=RELAY_KEY)
+    with pytest.raises(Refused):
+        signer.host_cert("a", name, "station", csr)
+    assert len(signer.issued("a")) == before
+    assert not store.good_unit_name(name) and not certs.well_formed(name)
+
+
+def test_a_nonce_or_a_fleets_name_with_a_line_break_is_refused(station):
+    key, cert = station
+    _, csr = csr_for("station-1", key)
+    body = {"purpose": "renew", "fleet": "a", "time": int(time.time()), "nonce": "n" * 20 + "\n", "csr_pem": csr}
+    text = json.dumps(body).encode()
+    sig = base64.b64encode(key.sign(text, ec.ECDSA(hashes.SHA256()))).decode()
+    with pytest.raises(Refused, match="nonce"):
+        signer.renew("a", text, sig, cert)
+    for fleet in ("a\n", "b\n"):
+        with pytest.raises(Refused):
+            signer.fleet_new(fleet)
+        with pytest.raises(Refused):
+            signer.check(fleet, cert)
+    assert store.fleets() == ["a"]
+
+
+def test_a_strike_is_a_number_however_it_is_written(station, vault):
+    """openssl prints a serial with colons, in capitals, with 0x or a nought in front: each strikes."""
+    _, cert = station
+    serial = signer.check("a", cert)["serial"]
+    f = vault / "a/register/struck"
+    forms = [serial, serial.upper(), "0x" + serial, "0X" + serial.upper(), "0" + serial, "000" + serial,
+             ":".join(("0" * (len(serial) % 2) + serial)[i:i + 2] for i in range(0, len(serial) + len(serial) % 2, 2)).upper()]
+    for form in forms:
+        f.write_text("# struck by the fleet owner\n\n" + form + "   ada left the fleet\n")
+        with pytest.raises(Refused, match="struck"):
+            signer.check("a", cert)
+    f.write_text("1\n")                                     # another certificate's: this one passes
+    assert signer.check("a", cert)["serial"] == serial
+
+
+@pytest.mark.parametrize("line", ["ruth", "serial=1a2b", "1a2b,3c4d", "0x", "--", "zz 1a2b"])
+def test_a_line_of_the_strikes_that_is_no_number_lets_nobody_in(station, vault, line):
+    _, cert = station
+    (vault / "a/register/struck").write_text(line + "\n")
+    with pytest.raises(Refused) as e:
+        signer.check("a", cert)
+    assert e.value.status == 503 and "no serial number" in e.value.reason

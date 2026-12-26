@@ -35,10 +35,12 @@ def _http(method: str, path: str, body: dict | None = None, headers: dict | None
 transport = _http       # the tests put the signer's own application here
 
 
-def ask(method: str, path: str, body: dict | None = None, **query: str) -> dict:
-    """One call to the signer. A refusal becomes this route's answer, with the signer's status and words."""
+def ask(method: str, path: str, body: dict | None = None, *, with_key: bool = False, **query: str) -> dict:
+    """One call to the signer. A refusal becomes this route's answer, with the signer's status and words.
+    `with_key`: step 1's relay alone asks for the API key (signer.relay_sign); nothing else of the signer does."""
     q = {k: v for k, v in query.items() if v}
-    status, data = transport(method, path + ("?" + urlencode(q) if q else ""), body)
+    headers = {"X-GS-Key": os.environ.get("GS_API_KEY", "")} if with_key else None
+    status, data = transport(method, path + ("?" + urlencode(q) if q else ""), body, headers)
     if status >= 400:
         raise HTTPException(status_code=status, detail=data.get("detail") or "refused by the signer")
     return data

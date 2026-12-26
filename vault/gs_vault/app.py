@@ -112,6 +112,7 @@ class RelaySign(BaseModel):
 
 
 @app.post("/v1/relay-sign")
-def relay_sign(req: RelaySign) -> dict:
-    """Step 1's rule, until sec/G4 and sec/G4a take it away (signer.relay_sign)."""
-    return signer.relay_sign(_fleet(req.fleet), req.device_id, req.role, req.csr_pem, req.door, req.caller)
+def relay_sign(req: RelaySign, x_gs_key: str = Header(default="")) -> dict:
+    """Step 1's rule, until sec/G4 and sec/G4a take it away (signer.relay_sign): for who holds the API key."""
+    return signer.relay_sign(_fleet(req.fleet), req.device_id, req.role, req.csr_pem, req.door, req.caller,
+                             key=x_gs_key)

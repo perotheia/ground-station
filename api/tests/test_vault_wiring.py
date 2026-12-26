@@ -64,6 +64,29 @@ def test_a_certificate_is_of_the_fleet_that_the_page_named(api):
     assert api.post("/api/pki/sign", json=body, headers={**by_page, "X-GS-Fleet": "nope"}).status_code == 404
 
 
+def test_the_signer_is_asked_with_the_api_key_for_the_relay_and_for_nothing_else(api, monkeypatch):
+    from gs_api import vault_client
+    seen = []
+    real = vault_client.transport
+
+    def spy(method, path, body=None, headers=None):
+        seen.append((path.split("?")[0], dict(headers or {})))
+        return real(method, path, body, headers)
+    monkeypatch.setattr(vault_client, "transport", spy)
+    api.get("/api/pki/ca", headers=KEY), api.get("/api/pki/fleets", headers=KEY), api.get("/api/pki/issued", headers=KEY)
+    assert api.post("/api/pki/sign", json={"device_id": "unit-1", "csr_pem": _csr("unit-1")}, headers=KEY).status_code == 200
+    assert [(p, sorted(h)) for p, h in seen] == [("/v1/ca", []), ("/v1/fleets", []), ("/v1/issued", []),
+                                                 ("/v1/relay-sign", ["X-GS-Key"])]
+    # who reaches the signer without the key, or with another, gets nothing (the test's signer runs in this
+    # process and has this environment, so the caller's key is changed on the way)
+    for other in ({}, {"X-GS-Key": "another"}):
+        monkeypatch.setattr(vault_client, "transport", lambda m, p, b=None, h=None: real(m, p, b, other))
+        r = api.post("/api/pki/sign", json={"device_id": "unit-2", "csr_pem": _csr("unit-2")}, headers=KEY)
+        assert r.status_code == 401, r.text
+    monkeypatch.setattr(vault_client, "transport", real)
+    assert "unit-2" not in [row["device_id"] for row in api.get("/api/pki/issued", headers=KEY).json()["issued"]]
+
+
 def test_the_fleets_state_is_shown_with_what_the_owner_has_to_do(api, tmp_path):
     assert api.get("/api/pki/fleets").status_code == 401
     got = api.get("/api/pki/fleets", headers=KEY).json()["fleets"]

@@ -55,7 +55,7 @@ def test_a_fleet_is_made_once(vault):
     assert e.value.status == 409 and (vault / "a/ca/ca.crt").read_bytes() == before
 
 
-@pytest.mark.parametrize("name", ["", "A", "a.b", "a/b", "../a", "a.incoming", "-a", "a-", "a" * 33, "a b", "a_b", ".default-fleet"])
+@pytest.mark.parametrize("name", ["", "A", "a.b", "a/b", "../a", "a.incoming", "-a", "a-", "a" * 33, "a b", "a_b", ".default-fleet", "a\n", "\na"])
 def test_a_fleets_name_is_a_small_dns_label(vault, name):
     with pytest.raises(Refused):
         signer.fleet_new(name)

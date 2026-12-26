@@ -167,6 +167,7 @@ dc exec gs-vault vaultctl web-cert main --ip $TS_IP && dc up -d --build
 # 4. run the checks below. The fleet's keys are now in TWO places, and the station says so at every start and
 #    in `vaultctl fleets`. Up to here the way back is the code from before on the old files.
 # 5. the second deed removes the old private files (the public ones stay). After it there is NO way back.
+#    It refuses when an old place holds no key of this fleet (another folder, another key): nothing is removed then.
 move --finish
 ```
 The boards notice nothing: the CA and the release key are the same. A fleet CA from before keeps its end

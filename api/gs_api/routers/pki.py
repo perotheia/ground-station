@@ -66,7 +66,7 @@ def sign(req: SignRequest, x_gs_door: str = Header(default=""), x_gs_caller: str
     signed run, and this route is gone."""
     return vault_client.ask("POST", "/v1/relay-sign", {
         "fleet": x_gs_fleet, "device_id": req.device_id, "csr_pem": req.csr_pem, "role": req.role,
-        "door": x_gs_door, "caller": x_gs_caller})
+        "door": x_gs_door, "caller": x_gs_caller}, with_key=True)
 
 
 def own_dir(fleet: str) -> Path:

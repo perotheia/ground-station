@@ -69,6 +69,15 @@ def test_with_no_fleet_the_page_is_told_that_the_signer_cannot_say(http):
     assert http.get("/v1/check", headers={"X-Client-Cert": "x"}).status_code == 503
 
 
+def test_the_relay_by_the_route_asks_for_the_api_key(http):
+    from conftest import RELAY_KEY
+    signer.fleet_new("a")
+    body = {"fleet": "a", "device_id": "mallory", "role": "operator", "csr_pem": csr_for("mallory")[1]}
+    assert http.post("/v1/relay-sign", json=body).status_code == 401
+    assert http.post("/v1/relay-sign", json=body, headers={"X-GS-Key": "guess"}).status_code == 401
+    assert http.post("/v1/relay-sign", json=body, headers={"X-GS-Key": RELAY_KEY}).status_code == 200
+
+
 def test_public_reads_show_no_private_thing(http, vault):
     signer.fleet_new("a")
     blob = http.get("/v1/fleets").text + http.get("/v1/ca").text + http.get("/v1/issued").text

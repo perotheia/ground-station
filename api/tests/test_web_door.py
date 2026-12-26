@@ -497,7 +497,13 @@ def test_only_the_signer_has_the_vault_and_it_has_no_door_to_the_host():
     assert not any("GS_PKI_PATH" in v or "fleet-ca" in v for vs in mounts.values() for v in vs)   # no CA folder anywhere else
     # the page reads its certificates and cannot write them; the signer writes them
     assert [v for v in mounts["gs-web"] if "GS_WEB_TLS_PATH" in v][0].endswith(":ro")
-    assert not any(k in services["gs-vault"].get("environment", {}) for k in ("GS_API_KEY", "MENDER_TOKEN", "COLONY_API_KEY"))
+    # the signer holds none of the other services' secrets. Until sec/G4a it is given the API key, for step
+    # 1's relay alone (/v1/relay-sign signs for who holds it); that line goes with the relay.
+    assert not any(k in services["gs-vault"].get("environment", {}) for k in ("MENDER_TOKEN", "COLONY_API_KEY", "S3_SECRET_KEY"))
+    # a network of the signer's own: only gs-api and the page are on it, and it has no way out
+    doc = yaml.safe_load((REPO / "docker-compose.yml").read_text())
+    assert services["gs-vault"]["networks"] == ["vault"] and doc["networks"]["vault"] == {"internal": True}
+    assert sorted(n for n, s in services.items() if "vault" in (s.get("networks") or [])) == ["gs-api", "gs-vault", "gs-web"]
 
 
 def test_the_host_door_refuses_without_the_key(tmp_path, monkeypatch):

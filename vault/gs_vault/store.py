@@ -25,6 +25,13 @@ UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 AT_THE_HOST = "at the host"      # for whom a deed of vaultctl is logged: who was at the host cannot be known
 
 
+def good_unit_name(name: str) -> bool:
+    """Letters, digits, . _ - ; no dot at the end and no empty label: `name.` is the same DNS name as `name`,
+    so a trailing dot would walk past every reserved name. The WHOLE text must be the name: a pattern's `$`
+    also matches before a line end, and "fleet-gs" with a line break behind it is not the name fleet-gs."""
+    return isinstance(name, str) and bool(UNIT_RE.fullmatch(name)) and not name.endswith(".") and ".." not in name
+
+
 class Refused(Exception):
     """The signer's no, with its reason. `status` is what a route answers with."""
 
@@ -41,14 +48,14 @@ def root() -> Path:
 
 
 def good_fleet_name(fleet: str) -> str:
-    if not isinstance(fleet, str) or not FLEET_RE.match(fleet):
+    if not isinstance(fleet, str) or not FLEET_RE.fullmatch(fleet):
         raise Refused("a fleet's name: small letters, digits and '-', 32 at most, no '-' at an end", 422)
     return fleet
 
 
 def fleets() -> list[str]:
     return sorted(d.name for d in root().iterdir()
-                  if d.is_dir() and FLEET_RE.match(d.name) and (d / "ca" / "ca.crt").exists())
+                  if d.is_dir() and FLEET_RE.fullmatch(d.name) and (d / "ca" / "ca.crt").exists())
 
 
 def fleet_dir(fleet: str) -> Path:
@@ -74,6 +81,33 @@ def write_private(path: Path, data: bytes) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    sync_dir(path.parent)
+
+
+def sync_dir(d: Path) -> None:
+    """A new name in a folder is on the disk only when the folder itself is written."""
+    fd = os.open(d, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def sync_tree(d: Path) -> None:
+    """Every file and folder under `d`, and `d`'s own entry in its parent: on the disk."""
+    for p in sorted(d.rglob("*")):
+        if p.is_dir():
+            sync_dir(p)
+        elif p.is_file():
+            fd = os.open(p, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    sync_dir(d)
+    sync_dir(d.parent)
 
 
 def write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
@@ -84,6 +118,7 @@ def write_atomic(path: Path, data: bytes, mode: int = 0o600) -> None:
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
+    sync_dir(path.parent)
 
 
 def state(fleet: str) -> dict:
@@ -137,7 +172,7 @@ def once(fleet: str, nonce: str, keep_s: int) -> None:
 
 
 def unit_file(fleet: str, unit: str) -> Path:
-    if not UNIT_RE.match(unit) or unit.endswith(".") or ".." in unit:
+    if not good_unit_name(unit):
         raise Refused("a unit's name: letters, digits, . _ - (max 63), no dot at the end, no empty label", 422)
     d = fleet_dir(fleet) / "register" / "units"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)

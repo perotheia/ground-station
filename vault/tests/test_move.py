@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from conftest import cert_from, csr_for, old_station
+from conftest import RELAY_KEY, cert_from, csr_for, old_station
 from gs_vault import certs, signer, store, vaultctl
 from gs_vault.store import AT_THE_HOST, Refused
 
@@ -54,7 +54,7 @@ def test_a_certificate_from_before_is_the_moved_fleets(vault, old):
     person = cert_from(old["ca_key"], old["ca_crt"], "ada", "operator")
     signer.move_in("main", old["ca_dir"], old["rel_dir"], UNITS, yes=True)
     assert signer.check("main", board)["role"] == "rig" and signer.check("main", person)["name"] == "ada"
-    new = signer.relay_sign("main", "car9", "rig", csr_for("car9")[1])          # and the same CA signs on
+    new = signer.relay_sign("main", "car9", "rig", csr_for("car9")[1], key=RELAY_KEY)          # and the same CA signs on
     assert new["ca_pem"].encode() == (old["ca_dir"] / "ca.crt").read_bytes()
 
 
@@ -103,10 +103,64 @@ def test_the_finish_removes_the_old_private_files_and_leaves_the_public_ones(vau
 
 def test_a_finish_that_was_cut_off_is_finished_by_the_next_one(vault, old):
     signer.move_in("main", old["ca_dir"], old["rel_dir"], [], yes=True)
-    (old["ca_dir"] / "ca.key").unlink()                  # the first file went, then the deed was cut off
+    (old["ca_dir"] / signer.MOVED_NOTE).write_text("begun")       # the finish wrote its note, removed the first
+    (old["ca_dir"] / "ca.key").unlink()                           # file, and then was cut off
     assert [g.rsplit("/", 1)[1] for g in signer.move_finish("main", old["ca_dir"], old["rel_dir"])] == [
         "artifact-signing-key.pem"]
     assert not signer.fleet_state("main")["keys_in_two_places"]
+
+
+def test_the_finish_at_a_place_that_is_not_the_old_one_is_not_a_finish(vault, old, tmp_path):
+    """theia's review: an empty folder as the old place gave "0 removed" and "finished", while the old private
+    key lay where it was. A key that is not there is right only beside the note of a finish begun there."""
+    signer.move_in("main", old["ca_dir"], old["rel_dir"], [], yes=True)
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for ca, rel in ((empty, old["rel_dir"]), (old["ca_dir"], empty), (empty, empty), (tmp_path / "nowhere", old["rel_dir"])):
+        with pytest.raises(Refused, match="not this fleet's old place"):
+            signer.move_finish("main", ca, rel)
+        assert signer.fleet_state("main")["keys_in_two_places"]
+        assert (old["ca_dir"] / "ca.key").exists() and (old["rel_dir"] / "artifact-signing-key.pem").exists()
+        assert store.log_lines("main")[-1]["result"] == "refused"
+    assert list(empty.iterdir()) == []                             # and nothing was written there either
+
+
+def test_the_vaults_copy_is_on_the_disk_and_the_note_is_written_before_an_old_key_goes(vault, old, monkeypatch):
+    """A power cut between the two must leave one copy: the vault's files are forced to the disk first; and a
+    finish that is cut off is known as begun by its note."""
+    signer.move_in("main", old["ca_dir"], old["rel_dir"], [], yes=True)
+    seen = []
+    real_tree, real_unlink = store.sync_tree, type(old["ca_dir"]).unlink
+
+    def tree(d):
+        seen.append(("sync", d.name, (old["ca_dir"] / "ca.key").exists(), (old["rel_dir"] / "artifact-signing-key.pem").exists()))
+        real_tree(d)
+
+    def unlink(self, *a, **k):
+        seen.append(("unlink", self.name, (self.parent / signer.MOVED_NOTE).exists()))
+        real_unlink(self, *a, **k)
+    monkeypatch.setattr(store, "sync_tree", tree)
+    monkeypatch.setattr(type(old["ca_dir"]), "unlink", unlink)
+    signer.move_finish("main", old["ca_dir"], old["rel_dir"])
+    assert seen == [("sync", "main", True, True), ("unlink", "ca.key", True), ("unlink", "artifact-signing-key.pem", True)]
+
+
+def test_every_key_file_is_forced_to_the_disk_when_it_is_written(vault, old, monkeypatch):
+    import os
+    synced = []
+    real = os.fsync
+
+    def fsync(fd):
+        synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+        real(fd)
+    monkeypatch.setattr(os, "fsync", fsync)
+    signer.move_in("main", old["ca_dir"], old["rel_dir"], [], yes=True)
+    names = {p.rsplit("/", 1)[1] for p in synced}
+    assert {"ca.key", "ca.crt", "release.key", "release.pub", "main.incoming", "ca", "release"} <= names
+    assert str(vault) in synced                                   # the rename itself: the vault's own folder
+    synced.clear()
+    signer.fleet_new("b")
+    assert {"ca.key", "release.key", "b.incoming"} <= {p.rsplit("/", 1)[1] for p in synced} and str(vault) in synced
 
 
 def test_the_finish_touches_only_this_fleets_keys(vault, old, tmp_path):
