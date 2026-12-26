@@ -2,12 +2,18 @@
 generates its own key and sends a CSR through colony's ssh path; this signs it. No private key but the CA's
 ever exists here, and the CA key never leaves GS_PKI_DIR (a 0700 host directory mounted into gs-api only).
 
-  POST /api/pki/sign   {device_id, csr_pem, role: "rig"|"gs"}  -> {cert_pem, ca_pem, not_after, serial}
+  POST /api/pki/sign   {device_id, csr_pem, role: "rig"|"operator"}  -> {cert_pem, ca_pem, not_after, serial}
   GET  /api/pki/ca                                             -> {ca_pem}
   GET  /api/pki/issued                                         -> the issue log (serial, device, role, dates)
 
 The certificate: CN = device_id, O = "perotheia fleet", OU = role, SAN = URI theia:<role>:<device_id> + DNS
 device_id, EKU clientAuth + serverAuth, 90 days (GS_PKI_DAYS). Every route is behind the API key (app gate).
+
+The signer gives each caller its own kind (security model, rule A3). The route, which is the network, signs for
+`rig` and `operator` only. The roles `gs` and `station` are the ground station's own services' and the stations':
+they are made at the host, by issue() from inside this process (gs_client_identity) and never by a request. A
+reserved name is refused with any role: `fleet-gs`, by which a board knows the ground station, and every name
+under the fleet's own DNS name, by which a client checks a server of a role.
 """
 from __future__ import annotations
 
@@ -23,8 +29,17 @@ from pydantic import BaseModel
 router = APIRouter(prefix="/api/pki", tags=["pki"])
 
 _ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
-_ROLES = ("rig", "gs", "operator")   # operator: a person's client certificate (supervisor-gui, rtdb), 30 days
+NETWORK_ROLES = ("rig", "operator")   # what a request may ask. operator: a person's client certificate, 30 days
+HOST_ROLES = ("gs", "station")        # made at the host only (issue()), never by the route
+_ROLES = NETWORK_ROLES + HOST_ROLES
+GS_NAME = "fleet-gs"                  # the ground station's own name in its certificate
 FLEET_DNS = "fleet.theia"
+
+
+def reserved_name(device_id: str) -> bool:
+    """A name that no unit and no person may carry: the ground station's own, and the fleet's DNS names."""
+    n = device_id.lower()
+    return n == GS_NAME or n == FLEET_DNS or n.endswith("." + FLEET_DNS)
 
 
 def _dir() -> Path:
@@ -91,6 +106,21 @@ def issued() -> dict:
 
 @router.post("/sign")
 def sign(req: SignRequest) -> dict:
+    """The network's door to the signer: a unit's or a person's certificate, never the ground station's own."""
+    if req.role in HOST_ROLES:
+        raise HTTPException(status_code=403, detail=f"the role {req.role!r} is made at the host only, "
+                                                    "not by a request")
+    if req.role not in NETWORK_ROLES:
+        raise HTTPException(status_code=422, detail=f"role must be one of {NETWORK_ROLES}")
+    if reserved_name(req.device_id):
+        raise HTTPException(status_code=403, detail="device_id: a reserved name of the fleet, made at the "
+                                                    "host only")
+    return issue(req)
+
+
+def issue(req: SignRequest) -> dict:
+    """Sign one request. Called by the route for the network's roles, and from inside this process for the
+    host's (gs_client_identity). It checks the request itself; who may ask for which role is the caller's."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec, rsa
@@ -169,9 +199,9 @@ def gs_client_identity() -> tuple[bytes, bytes, bytes]:
     if not fresh:
         key = ec.generate_private_key(ec.SECP256R1())
         csr = (x509.CertificateSigningRequestBuilder()
-               .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fleet-gs")]))
+               .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, GS_NAME)]))
                .sign(key, hashes.SHA256()))
-        r = sign(SignRequest(device_id="fleet-gs", role="gs",
+        r = issue(SignRequest(device_id=GS_NAME, role="gs",
                              csr_pem=csr.public_bytes(serialization.Encoding.PEM).decode()))
         fd = os.open(kf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "wb") as f:
