@@ -61,8 +61,10 @@ def kinds() -> dict[str, str]:
 def refuse_unsigned(m, artifact_name: str, fleets: set[str]) -> None:
     """Raises NotSigned unless every artifact named `artifact_name` holds with the release key (or the spare) of
     each fleet in `fleets` that is not of kind development. `m`: the update server's client, unbound."""
+    if any(not f for f in fleets):                  # an entry without a fleet: closed when in doubt
+        raise NotSigned("a unit of this deployment has no fleet in its register entry: nothing is sent unchecked")
     k = kinds()
-    strict = sorted(f for f in fleets if f and k.get(f, "") != "development")
+    strict = sorted(f for f in fleets if k.get(f, "") != "development")
     if not strict:
         return
     arts = [a for a in m.list_artifacts() if a.get("name") == artifact_name]

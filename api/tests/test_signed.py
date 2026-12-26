@@ -200,3 +200,30 @@ def test_a_head_the_station_cannot_read_is_refused(world, monkeypatch):
     monkeypatch.setattr(m, "artifact_head", down)
     why = roll(m, "app-8", ["car-p"])
     assert "could not read the file's head" in why and m.created_deployments == [], why
+
+
+def test_a_fleet_of_no_kind_is_under_productions_rule(world):
+    """A fleet made before kinds (its state names none) takes only signed updates, as production does."""
+    from gs_vault import store
+    m, v, tmp, asked = world
+    store.set_state("other", kind="")
+    listed(m, "app-9", update(tmp, "app-9"))
+    why = roll(m, "app-9", ["car-q"])
+    assert "not signed (no manifest.sig)" in why and m.created_deployments == [], why
+    assert roll(m, "app-9", ["car-d"]) == m.created_deployments[-1]["id"]          # control: development
+
+
+def test_a_unit_whose_entry_names_no_fleet_is_refused(world, monkeypatch):
+    from gs_api import fleetbind
+    m, v, tmp, asked = world
+    listed(m, "app-10", update(tmp, "app-10"))
+    real = fleetbind.register
+
+    def without_fleet():
+        r = real()
+        r["units"]["car-d"] = {**r["units"]["car-d"], "fleet": None}
+        return r
+    assert roll(m, "app-10", ["car-d"]) == m.created_deployments[-1]["id"]        # control: its fleet, development
+    monkeypatch.setattr(fleetbind, "register", without_fleet)
+    why = roll(m, "app-10", ["car-d"])
+    assert "no fleet in its register entry" in why and len(m.created_deployments) == 1, why
