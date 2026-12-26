@@ -67,6 +67,16 @@ def test_host_only_roles_are_refused_over_the_network(signer, role):
     assert not any(row["role"] == role for row in signer.get("/api/pki/issued", headers=KEY).json()["issued"])
 
 
+@pytest.mark.parametrize("role", ["rig", "operator"])
+@pytest.mark.parametrize("name", ["fleet-gs\n", "gs-web\n", "unit-0001\n", "\nunit-0001", "unit\n-0001"])
+def test_a_name_with_a_line_break_is_not_a_name(signer, name, role):
+    """A pattern's `$` also matches before a line end: "fleet-gs" with a line break behind it walked past the
+    reserved names and was signed. The whole text must be the name."""
+    r = _sign(signer, name, role)
+    assert r.status_code == 422, r.text
+    assert not signer.get("/api/pki/issued", headers=KEY).json()["issued"]
+
+
 @pytest.mark.parametrize("role", ["rig", "operator", "gs"])
 @pytest.mark.parametrize("name", ["fleet-gs", "Fleet-GS", "gs.fleet.theia", "rig.fleet.theia", "fleet.theia",
                                   "x.gs.fleet.theia"])

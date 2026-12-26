@@ -41,7 +41,7 @@ UPDATE_SERVER = "docker.mender.io"    # the update server's gateway, by its usua
 def well_formed(name: str) -> bool:
     """Letters, digits, . _ - ; no dot at the end and no empty label: `name.` is the same DNS name as `name`,
     so a trailing dot would walk past every reserved name."""
-    return bool(_ID_RE.match(name)) and not name.endswith(".") and ".." not in name
+    return bool(_ID_RE.fullmatch(name)) and not name.endswith(".") and ".." not in name
 
 
 def _page_names() -> set[str]:
