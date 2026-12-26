@@ -11,12 +11,14 @@ This tool does that for one update file, as it is (an application package, a run
      every part of the file against it, and reads the update's name from its header;
   2. YOU sign a small text with your SSH key (ssh-keygen -Y sign; an agent or a hardware key works): the
      fleet, the update's name, the SHA-256 of that manifest, the time;
-  3. the ground station carries the text, your signature and the manifest to the signer, which checks them and
-     answers with the release signature over the manifest;
-  4. the tool checks that signature with the fleet's public release key and writes the file again with
-     `manifest.sig` after `manifest`. Nothing else of the file is changed.
+  3. the ground station carries the text, your signature, the manifest, the header and the version file to the
+     signer, which checks them and has the update tool (mender-artifact) sign the update's manifest;
+  4. the tool checks that signature with the fleet's public release key (openssl), lays `manifest.sig` after
+     `manifest`, and has the update tool check the WHOLE signed file (`mender-artifact validate`: the
+     signature, then every part against the manifest) before anything is written out.
 
-No private key of the fleet reaches this tool, and the file itself does not travel: only its manifest does.
+No private key of the fleet reaches this tool, and the file itself does not travel: only its manifest, header and
+version do. mender-artifact must be on PATH (or MENDER_ARTIFACT=its path): the update tool the boards trust.
 
 At the page (https://) the request goes to its open place, POST /vault/release-signature: the page is
 checked against the fleet's CA and no certificate of yours is asked (a build tool of a development fleet gets
@@ -117,6 +119,19 @@ def check_signature(manifest: bytes, answer: dict) -> bytes:
     return answer["signature"].encode()
 
 
+def validate(pub: Path, signed: Path) -> None:
+    """The update tool's own check of the whole signed file, as a board makes it: the signature over the manifest,
+    then every part against it. A part changed after the approval is caught here, and nothing is written."""
+    tool = os.environ.get("MENDER_ARTIFACT", "mender-artifact")
+    try:
+        r = subprocess.run([tool, "validate", "-k", str(pub), str(signed)], capture_output=True, timeout=3600)
+    except FileNotFoundError:
+        die(f"the update tool is not here ({tool}): set MENDER_ARTIFACT to mender-artifact's path; nothing was written")
+    if r.returncode != 0:
+        said = (r.stdout + r.stderr).decode(errors="replace").strip().splitlines()
+        die(f"the update tool refuses the signed file ({said[-1] if said else r.returncode}): nothing was written")
+
+
 def open_place(base: str, body: dict) -> dict:
     """POST /vault/release-signature at the page: the second open place, which hands the signed request to the
     signer and nothing else. The page is checked against the fleet's CA (a public file: THEIA_GS_CA, or the one
@@ -168,7 +183,8 @@ def main(argv: list[str] | None = None) -> int:
                        "name": person, "artifact": artifact, "manifest_sha256": digest})
     print(f"release-sign: {artifact} for the fleet {fleet}: manifest sha256 {digest}; signing as {person}", file=sys.stderr)
     body = {"text": text, "signature": ssh_sign(text), "manifest": base64.b64encode(manifest).decode(),
-            "header": base64.b64encode(update.read_header(a.file)).decode()}     # the name a board installs
+            "header": base64.b64encode(update.read_header(a.file)).decode(),     # the name a board installs
+            "version": base64.b64encode(update.read_version(a.file)).decode()}
     base = a.api or os.environ.get("GS_API", "https://localhost:8088")
     if base.lower().startswith("https://"):
         answer = open_place(base, body)                 # the page's open place: no certificate asked
@@ -177,7 +193,13 @@ def main(argv: list[str] | None = None) -> int:
     if answer.get("manifest_sha256") != digest or answer.get("fleet") != fleet:
         die("the signer answered for another manifest or fleet: nothing was written")
     sig = check_signature(manifest, answer)
-    update.write_signed(a.file, a.out or a.file, sig)
+    out = a.out or a.file
+    with tempfile.TemporaryDirectory(prefix="release-sign-", dir=str(out.resolve().parent)) as d:
+        signed, pub = Path(d) / "signed.mender", Path(d) / "release.pem"
+        update.write_signed(a.file, signed, sig)
+        pub.write_text(answer["public_key_pem"])
+        validate(pub, signed)
+        os.replace(signed, out)
     if a.pubkey_out:
         a.pubkey_out.write_text(answer["public_key_pem"])
     print(f"release-sign: signed with the release key of {fleet} ({answer['algorithm']}, key sha256 "

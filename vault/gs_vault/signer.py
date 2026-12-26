@@ -22,7 +22,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
-from . import certs, people, register, store
+from . import certs, mender, people, register, store
 from .store import AT_THE_HOST, Refused
 
 FRESH_S = 300          # a signed request is taken for five minutes
@@ -39,6 +39,7 @@ MAX_TEXT = 8192                                  # a signed text is small: a req
 RELEASE_PURPOSE = "release-signature"
 MAX_MANIFEST = 65536                             # an update's manifest: a line for each of its parts
 MAX_HEADER = 65536                               # an update's header.tar.gz (its info, type and state scripts)
+MAX_VERSION = 4096                               # an update's version file (a line of JSON)
 _MANIFEST_LINE = re.compile(r"[0-9a-f]{64}  [^\x00-\x1f\x7f]{1,512}")
 _ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}")
 OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
@@ -300,11 +301,22 @@ def the_headers_name(manifest: bytes, header: bytes) -> str:
     return name
 
 
-def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, header: bytes = b"") -> dict:
+def the_listed_part(manifest: bytes, name: str, blob: bytes, limit: int) -> None:
+    """A part of the update that the signer is given (version, header.tar.gz) must be the one the manifest lists."""
+    if not blob or len(blob) > limit:
+        raise Refused(f"{name}: the update's {name}, at most {limit // 1024} KiB", 413 if blob else 422)
+    want = next((x[:64] for x in manifest.decode("ascii").split("\n") if x[66:] == name), "")
+    if hashlib.sha256(blob).hexdigest() != want:
+        raise Refused(f"the {name} is not the one the manifest lists")
+
+
+def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, header: bytes = b"",
+                      version: bytes = b"") -> dict:
     """The fleet's release key signs an update's manifest, for a person with the role release who signed
     exactly this manifest's checksum, for this fleet and this update's name, with their listed SSH key.
     For nobody else: no key of the ground station, no service's or station's certificate, no door.
-    The answer is the signature as the update tool stores it (the file manifest.sig)."""
+    The update tool signs it (mender-artifact, on the update's skeleton: its version, manifest and header, which
+    must be the manifest's own), openssl checks it with the public half, and the answer is the file manifest.sig."""
     what, who = "a release signature", "unknown"
     try:
         person, key, f = _proved_by_a_listed_key(fleet, RELEASE_PURPOSE, text, signature)
@@ -321,12 +333,12 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, 
         import hashlib
         if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
             raise Refused("the manifest is not the one whose checksum this person signed")
-        # The name a board installs is the header's. A build tool sends the header, so that its patterns are
-        # checked against that name and not only against the name it writes; a person may send it too.
-        if header or people.is_tool(person):
-            real = the_headers_name(manifest, header)
-            if real != artifact:
-                raise Refused(f"the update's header names it {real!r}, the signed text {artifact!r}")
+        # The name a board installs is the header's: its patterns are checked against that name and not only
+        # against the name written. The header and the version file are the update's own (the manifest's lines).
+        real = the_headers_name(manifest, header)
+        if real != artifact:
+            raise Refused(f"the update's header names it {real!r}, the signed text {artifact!r}")
+        the_listed_part(manifest, "version", version, MAX_VERSION)
         if not people.may_sign(person, artifact):
             pats = person.get("names") or []
             raise Refused(f"the build tool {person['name']!r} may sign only updates named "
@@ -335,8 +347,11 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, 
         kf = store.fleet_dir(fleet) / "release" / "release.key"
         if not kf.exists():
             raise Refused(f"the fleet {fleet!r} has no release key", 409)
-        rel = serialization.load_pem_private_key(kf.read_bytes(), password=None)
-        raw = certs.manifest_signature(rel, manifest)
+        public = release_public_key(fleet)
+        sig = mender.sign_manifest(kf, version, manifest, header)
+        if not mender.holds(public["public_key_pem"].encode(), manifest, sig, public["algorithm"].startswith("ecdsa")):
+            raise Refused("the update tool's signature does not verify with the fleet's public release key: "
+                          "nothing is given", 500)
     except Refused as e:
         try:
             store.log(fleet, what, who, False, e.reason)
@@ -344,8 +359,7 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, 
             pass
         raise
     store.log(fleet, what, f"release {who}", True, artifact=artifact, manifest_sha256=want, ssh_key=key)
-    return {**release_public_key(fleet), "artifact": artifact, "manifest_sha256": want,
-            "signature": base64.b64encode(raw).decode()}
+    return {**public, "artifact": artifact, "manifest_sha256": want, "signature": sig.decode().strip()}
 
 
 # ---- provisioning is a station's deed --------------------------------------------------------------------

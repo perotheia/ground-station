@@ -126,33 +126,6 @@ def new_release_key_files() -> tuple[bytes, bytes]:
             key.public_key().public_bytes(PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
 
 
-def manifest_signature(private_key, manifest: bytes) -> bytes:
-    """A release key's signature over an update's manifest, as the update tool stores it (the file
-    manifest.sig, before base64): RSA PKCS#1 v1.5 with SHA-256, or ECDSA P-256 as r and s."""
-    if isinstance(private_key, rsa.RSAPrivateKey):
-        return private_key.sign(manifest, padding.PKCS1v15(), hashes.SHA256())
-    if isinstance(private_key, ec.EllipticCurvePrivateKey) and private_key.curve.name == "secp256r1":
-        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
-        r, s = decode_dss_signature(private_key.sign(manifest, ec.ECDSA(hashes.SHA256())))
-        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
-    raise Refused("this release key is of a kind the update client does not check", 409)
-
-
-def manifest_signature_holds(public_key, manifest: bytes, raw: bytes) -> bool:
-    """As a board checks an update."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-    try:
-        if isinstance(public_key, rsa.RSAPublicKey):
-            public_key.verify(raw, manifest, padding.PKCS1v15(), hashes.SHA256())
-        else:
-            public_key.verify(encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")),
-                              manifest, ec.ECDSA(hashes.SHA256()))
-        return True
-    except (InvalidSignature, ValueError):
-        return False
-
-
 def public_ca(fleet: str) -> x509.Certificate:
     return x509.load_pem_x509_certificate((store.fleet_dir(fleet) / "ca" / "ca.crt").read_bytes())
 

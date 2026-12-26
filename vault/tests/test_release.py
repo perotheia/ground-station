@@ -18,16 +18,16 @@ from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from fastapi.testclient import TestClient
 
-from conftest import PEM, csr_for, old_station, person_request, signed, ssh_key, ssh_sign
+from conftest import PEM, an_update, csr_for, old_station, parts, person_request, signed, ssh_key, ssh_sign
 from gs_vault import signer, store
 from gs_vault.app import app
 from gs_vault.store import Refused
 
 
 def a_manifest(name: str = "app-1.2.3-arm64") -> bytes:
-    """An update's manifest as the update tool writes it: a SHA-256 and a name a line."""
-    parts = [f"data/0000/{name}.tar.gz", "data/0000/version.txt", "header.tar.gz", "version"]
-    return "".join(f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  {p}\n" for p in parts).encode()
+    """An update's manifest as the update tool writes it: a SHA-256 and a name a line; its header and version are
+    its own (conftest.parts)."""
+    return an_update(name)[0]
 
 
 def release_request(keyfile, fleet: str, person: str, manifest: bytes, artifact: str = "app-1.2.3-arm64",
@@ -68,7 +68,7 @@ def rita(vault, tmp_path):
 def test_the_release_key_signs_a_manifest_for_a_person_with_the_role_release(rita):
     m = a_manifest()
     text, sig = release_request(rita["rita"], "a", "rita", m)
-    out = signer.release_signature("a", text, sig, m)
+    out = signer.release_signature("a", text, sig, m, *parts(m))
     assert verifies("a", m, out) and out["algorithm"] == "ecdsa-p256-sha256"
     assert (out["fleet"], out["artifact"], out["manifest_sha256"]) == ("a", "app-1.2.3-arm64", hashlib.sha256(m).hexdigest())
     assert out["public_key_pem"] == (store.fleet_dir("a") / "release" / "release.pub").read_text()
@@ -94,7 +94,7 @@ def test_a_release_key_from_before_signs_as_the_update_tool_does(vault, tmp_path
     signer.person_add("main", "rita", ["release", "operator"], pub)
     m = a_manifest()
     text, sig = release_request(ssh, "main", "rita", m)
-    out = signer.release_signature("main", text, sig, m)
+    out = signer.release_signature("main", text, sig, m, *parts(m))
     assert out["algorithm"] == "rsa-pkcs1v15-sha256" and verifies("main", m, out)
     assert base64.b64decode(out["signature"]) == key.sign(m, padding.PKCS1v15(), hashes.SHA256())
 
@@ -103,16 +103,16 @@ def test_without_the_role_release_nothing_is_signed(rita, tmp_path):
     m = a_manifest()
     text, sig = release_request(rita["ada"], "a", "ada", m)                  # listed, an operator, not release
     with pytest.raises(Refused, match="the role release is not listed for 'ada'"):
-        signer.release_signature("a", text, sig, m)
+        signer.release_signature("a", text, sig, m, *parts(m))
     stranger, _ = ssh_key(tmp_path / "stranger")
     for key, name in ((stranger, "rita"), (stranger, "nobody"), (rita["ada"], "rita")):
         text, sig = release_request(key, "a", name, m)
         with pytest.raises(Refused, match="no key that is listed"):
-            signer.release_signature("a", text, sig, m)
+            signer.release_signature("a", text, sig, m, *parts(m))
     signer.person_roles("a", "rita", ["operator"])                            # the role taken away
     text, sig = release_request(rita["rita"], "a", "rita", m)
     with pytest.raises(Refused, match="not listed for 'rita'"):
-        signer.release_signature("a", text, sig, m)
+        signer.release_signature("a", text, sig, m, *parts(m))
     # a line for each refusal of someone who proved who they are; of the three for callers who proved nothing,
     # all of one kind in one minute, one line (the others are counted: vault/tests/test_register.py)
     rows = [r for r in store.log_lines("a") if r["what"] == "a release signature"]
@@ -123,16 +123,16 @@ def test_the_person_signs_this_manifest_for_this_update_once(rita):
     m, other = a_manifest(), a_manifest()
     text, sig = release_request(rita["rita"], "a", "rita", m)
     with pytest.raises(Refused, match="not the one whose checksum"):          # another manifest under her signature
-        signer.release_signature("a", text, sig, other)
+        signer.release_signature("a", text, sig, other, *parts(other))
     text, sig = release_request(rita["rita"], "a", "rita", m)
-    assert verifies("a", m, signer.release_signature("a", text, sig, m))
+    assert verifies("a", m, signer.release_signature("a", text, sig, m, *parts(m)))
     with pytest.raises(Refused, match="once"):
-        signer.release_signature("a", text, sig, m)
+        signer.release_signature("a", text, sig, m, *parts(m))
     for over in ({"manifest_sha256": None}, {"manifest_sha256": 7}, {"artifact": None}, {"artifact": "a b"},
                  {"artifact": "x\n"}, {"artifact": "../x"}, {"artifact": ["x"]}, {"time": int(time.time()) - 400}):
         text, sig = release_request(rita["rita"], "a", "rita", m, **over)
         with pytest.raises(Refused):
-            signer.release_signature("a", text, sig, m)
+            signer.release_signature("a", text, sig, m, *parts(m))
 
 
 def test_one_purposes_request_serves_no_other(rita, tmp_path):
@@ -142,14 +142,14 @@ def test_one_purposes_request_serves_no_other(rita, tmp_path):
     text, sig, _ = person_request(rita["rita"], "a", "rita", artifact="app-1.2.3-arm64",
                                   manifest_sha256=hashlib.sha256(m).hexdigest())
     with pytest.raises(Refused, match="another purpose"):
-        signer.release_signature("a", text, sig, m)
+        signer.release_signature("a", text, sig, m, *parts(m))
     text, sig = release_request(rita["rita"], "a", "rita", m, csr_pem=csr_for("rita")[1])
     with pytest.raises(Refused, match="another purpose"):
         signer.person_certificate("a", text, sig)
     # the right text in the other purpose's namespace
     text, _ = release_request(rita["rita"], "a", "rita", m)
     with pytest.raises(Refused, match="no key that is listed"):
-        signer.release_signature("a", text, ssh_sign(rita["rita"], "person-certificate", text), m)
+        signer.release_signature("a", text, ssh_sign(rita["rita"], "person-certificate", text), m, *parts(m))
 
 
 @pytest.mark.parametrize("junk", [b"", b"hello\n", b"x" * 64 + b"  version\n", ("0" * 64 + "  version\n").encode(),
@@ -162,7 +162,7 @@ def test_the_release_key_signs_nothing_but_an_updates_manifest(rita, junk):
     """A person with the role release cannot have the fleet's release key sign any bytes they like."""
     text, sig = release_request(rita["rita"], "a", "rita", junk)
     with pytest.raises(Refused):
-        signer.release_signature("a", text, sig, junk)
+        signer.release_signature("a", text, sig, junk, *parts(junk))
     assert store.log_lines("a")[-1]["result"] == "refused"
 
 
@@ -173,14 +173,14 @@ def test_an_update_signed_for_one_fleet_is_not_the_others(rita, tmp_path):
     m = a_manifest()
     text, sig = release_request(rita["rita"], "a", "rita", m)
     with pytest.raises(Refused, match="another fleet"):                      # a's request sent to b
-        signer.release_signature("b", text, sig, m)
+        signer.release_signature("b", text, sig, m, *parts(m))
     text, sig = release_request(rita["rita"], "b", "rita", m)               # a's rita is not b's
     with pytest.raises(Refused, match="no key that is listed"):
-        signer.release_signature("b", text, sig, m)
+        signer.release_signature("b", text, sig, m, *parts(m))
     text, sig = release_request(rita["rita"], "a", "rita", m)
-    for_a = signer.release_signature("a", text, sig, m)
+    for_a = signer.release_signature("a", text, sig, m, *parts(m))
     text, sig = release_request(ssh_b, "b", "rita", m)
-    for_b = signer.release_signature("b", text, sig, m)
+    for_b = signer.release_signature("b", text, sig, m, *parts(m))
     assert verifies("a", m, for_a) and verifies("b", m, for_b)
     assert not verifies("b", m, for_a) and not verifies("a", m, for_b)     # line 13: A's update is not B's
     assert for_a["key_sha256"] != for_b["key_sha256"]
@@ -194,7 +194,7 @@ def test_a_fleet_without_a_release_key_signs_no_release(vault, tmp_path):
     m = a_manifest()
     text, sig = release_request(ssh, "main", "rita", m)
     with pytest.raises(Refused, match="no release key") as e:
-        signer.release_signature("main", text, sig, m)
+        signer.release_signature("main", text, sig, m, *parts(m))
     assert e.value.status == 409
     with pytest.raises(Refused, match="no release key"):
         signer.release_public_key("main")
@@ -217,7 +217,7 @@ def test_no_service_station_or_key_of_the_ground_station_obtains_a_release_signa
             r = http.post("/v1/release-signature", json=body, headers={"X-GS-Key": "any-key", "X-GS-Fleet": "a"})
             assert r.status_code == 422 and "signature" not in r.json(), r.text
         with pytest.raises(Refused):
-            signer.release_signature("a", text, sig, m)
+            signer.release_signature("a", text, sig, m, *parts(m))
     # the API key alone, at any route of the signer
     for path in ("/v1/release-signature", "/v1/board-certificate", "/v1/provision-run", "/v1/renew"):
         r = http.post(path, json={"fleet": "a", "manifest": b64, "artifact": "app-1.2.3-arm64", "role": "release",
@@ -237,8 +237,10 @@ def test_the_routes_for_a_release(rita):
     http = TestClient(app)
     m = a_manifest()
     text, sig = release_request(rita["rita"], "a", "rita", m)
+    h, v = parts(m)
+    both = {"header": base64.b64encode(h).decode(), "version": base64.b64encode(v).decode()}
     r = http.post("/v1/release-signature", json={"text": text.decode(), "signature": sig,
-                                                 "manifest": base64.b64encode(m).decode()}, headers={"X-GS-Fleet": "a"})
+                                                 "manifest": base64.b64encode(m).decode(), **both}, headers={"X-GS-Fleet": "a"})
     assert r.status_code == 200 and verifies("a", m, r.json())
     key = http.get("/v1/release-key", params={"fleet": "a"}).json()
     assert key["public_key_pem"] == r.json()["public_key_pem"] and key["algorithm"] == "ecdsa-p256-sha256"
@@ -246,6 +248,6 @@ def test_the_routes_for_a_release(rita):
                            "spare_public_key_pem"] and (key["spare"], key["spare_public_key_pem"]) == ("none", "")
     text, sig = release_request(rita["rita"], "a", "rita", m)
     for bad in ("not base64 !", ""):
-        r = http.post("/v1/release-signature", json={"text": text.decode(), "signature": sig, "manifest": bad},
+        r = http.post("/v1/release-signature", json={"text": text.decode(), "signature": sig, "manifest": bad, **both},
                       headers={"X-GS-Fleet": "a"})
         assert r.status_code == 422

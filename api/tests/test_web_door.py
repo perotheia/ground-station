@@ -819,21 +819,22 @@ def _header_of(name: str) -> bytes:
 
 
 def _release_body(keyfile: Path, fleet: str, name: str, manifest: bytes | None = None, **over) -> dict:
-    """What tools/release-sign.py posts: the signed text, its SSH signature, the manifest and the header (base64)."""
+    """What tools/release-sign.py posts: the signed text, its SSH signature, the manifest, the header and the
+    version file (base64)."""
     import base64
     import hashlib
     import secrets
-    header = _header_of("app-1.0-arm64")
-    manifest = manifest or ("".join(f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  {p}\n"
-                                    for p in ("data/0000/app.tar.gz", "version"))
-                            + f"{hashlib.sha256(header).hexdigest()}  header.tar.gz\n").encode()
+    header, version = _header_of("app-1.0-arm64"), b'{"format":"mender","version":3}'
+    manifest = manifest or (f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  data/0000/app.tar.gz\n"
+                            f"{hashlib.sha256(header).hexdigest()}  header.tar.gz\n"
+                            f"{hashlib.sha256(version).hexdigest()}  version\n").encode()
     text = json.dumps({"purpose": "release-signature", "fleet": fleet, "time": int(time.time()),
                        "nonce": secrets.token_urlsafe(18), "name": name, "artifact": "app-1.0-arm64",
                        "manifest_sha256": hashlib.sha256(manifest).hexdigest(), **over})
     sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(keyfile), "-n", "theia-vault-release-signature"],
                          input=text.encode(), capture_output=True, check=True).stdout.decode()
     return {"text": text, "signature": sig, "manifest": base64.b64encode(manifest).decode(),
-            "header": base64.b64encode(header).decode()}
+            "header": base64.b64encode(header).decode(), "version": base64.b64encode(version).decode()}
 
 
 @pytest.fixture(scope="module")
@@ -900,7 +901,8 @@ def test_release_sign_tool_signs_through_the_page_without_a_certificate(door, re
     import tarfile
     from test_release_tool import TOOL, an_update
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "THEIA_FLEET_DIR": str(tmp_path / "none"),
-           "GS_API": f"https://127.0.0.1:{door['port']}", "THEIA_GS_CA": str(door["theirs"]["web"] / "ca.crt")}
+           "GS_API": f"https://127.0.0.1:{door['port']}", "THEIA_GS_CA": str(door["theirs"]["web"] / "ca.crt"),
+           "MENDER_ARTIFACT": os.environ["MENDER_ARTIFACT"]}
     f = tmp_path / "app.mender"
     an_update(f)
     r = subprocess.run([sys.executable, str(TOOL), str(f)], capture_output=True, text=True, timeout=120,

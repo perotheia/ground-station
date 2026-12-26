@@ -11,7 +11,7 @@ import json
 
 import pytest
 
-from conftest import person_request, ssh_key
+from conftest import VERSION, an_update, header_of, parts, person_request, ssh_key
 from gs_vault import people, signer, store, vaultctl
 from gs_vault.store import Refused
 from test_release import a_manifest, release_request, verifies
@@ -19,33 +19,17 @@ from test_release import a_manifest, release_request, verifies
 ANY = ["app-*", "ivx-image-*"]          # the names the older tests' updates carry
 
 
-def header_of(name: str) -> bytes:
-    """An update's header.tar.gz whose header-info names it `name`, as the update tool writes it."""
-    import io
-    import tarfile
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as t:
-        for n, data in (("header-info", json.dumps({"payloads": [{"type": "theia-swp"}], "artifact_provides": {
-                "artifact_name": name}, "artifact_depends": {"device_type": ["t"]}}).encode()),
-                        ("headers/0000/type-info", b'{"type":"theia-swp"}')):
-            info = tarfile.TarInfo(n); info.size = len(data); t.addfile(info, io.BytesIO(data))
-    return buf.getvalue()
-
-
 def update_of(name: str, header_name: str | None = None) -> tuple[bytes, bytes]:
     """(manifest, header) of an update called `name`; its header may say another name."""
-    import hashlib
-    header = header_of(header_name or name)
-    lines = a_manifest(name).decode().splitlines()
-    lines = [x for x in lines if not x.endswith("  header.tar.gz")] + [f"{hashlib.sha256(header).hexdigest()}  header.tar.gz"]
-    return ("\n".join(lines) + "\n").encode(), header
+    m, h, _v = an_update(name, header_name)
+    return m, h
 
 
 def tool_signs(fleets, fleet: str, name: str, header_name: str | None = None, header: bytes | None = None,
                who: str = "builder", key: str = "tool"):
     m, h = update_of(name, header_name)
     text, sig = release_request(fleets[key], fleet, who, m, artifact=name)
-    return m, signer.release_signature(fleet, text, sig, m, h if header is None else header)
+    return m, signer.release_signature(fleet, text, sig, m, h if header is None else header, VERSION)
 
 
 @pytest.fixture
@@ -171,11 +155,11 @@ def test_a_tool_listed_by_hand_in_a_production_fleet_still_signs_nothing(fleets)
     m = a_manifest()
     text, sig = release_request(fleets["tool"], "prod", "builder", m)
     with pytest.raises(Refused, match="a build tool signs a release only in a development fleet"):
-        signer.release_signature("prod", text, sig, m)
+        signer.release_signature("prod", text, sig, m, *parts(m))
     row = store.log_lines("prod")[-1]
     assert (row["result"], row["for"]) == ("refused", "tool builder")
     text, sig = release_request(fleets["rita"], "prod", "rita", m)  # control: a person in that fleet
-    assert verifies("prod", m, signer.release_signature("prod", text, sig, m))
+    assert verifies("prod", m, signer.release_signature("prod", text, sig, m, *parts(m)))
 
 
 def test_a_removed_tool_signs_nothing(fleets):
@@ -184,7 +168,7 @@ def test_a_removed_tool_signs_nothing(fleets):
     m = a_manifest()
     text, sig = release_request(fleets["tool"], "dev", "builder", m)
     with pytest.raises(Refused, match="no key that is listed"):
-        signer.release_signature("dev", text, sig, m)
+        signer.release_signature("dev", text, sig, m, *parts(m))
 
 
 def test_the_tool_key_of_one_fleet_signs_nothing_in_another(vault, fleets):
@@ -193,7 +177,7 @@ def test_the_tool_key_of_one_fleet_signs_nothing_in_another(vault, fleets):
     m = a_manifest()
     text, sig = release_request(fleets["tool"], "dev2", "builder", m)
     with pytest.raises(Refused, match="no key that is listed"):
-        signer.release_signature("dev2", text, sig, m)
+        signer.release_signature("dev2", text, sig, m, *parts(m))
 
 
 def test_vaultctl_tool_add_and_people(fleets, monkeypatch, capsys):
@@ -254,16 +238,16 @@ def test_a_person_who_sends_the_header_is_held_to_it_too(fleets):
     m, h = update_of("app-1.0", header_name="app-2.0")
     text, sig = release_request(fleets["rita"], "dev", "rita", m, artifact="app-1.0")
     with pytest.raises(Refused, match="header names it 'app-2.0'"):
-        signer.release_signature("dev", text, sig, m, h)
+        signer.release_signature("dev", text, sig, m, h, VERSION)
     m, h = update_of("app-1.0")
     text, sig = release_request(fleets["rita"], "dev", "rita", m, artifact="app-1.0")
-    assert verifies("dev", m, signer.release_signature("dev", text, sig, m, h))       # control
+    assert verifies("dev", m, signer.release_signature("dev", text, sig, m, h, VERSION))       # control
 
 
 def test_a_person_signs_any_name(fleets):
-    m = a_manifest()
+    m = an_update("x")[0]                                                             # an update that says it is "x"
     text, sig = release_request(fleets["rita"], "dev", "rita", m, artifact="x")       # control: not a tool
-    assert verifies("dev", m, signer.release_signature("dev", text, sig, m))
+    assert verifies("dev", m, signer.release_signature("dev", text, sig, m, *parts(m)))
 
 
 def test_a_tool_without_patterns_signs_nothing(fleets):

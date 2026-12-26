@@ -150,3 +150,54 @@ def cert_from(ca_key, ca_crt, name: str, role: str, days: int = 30) -> str:
                         critical=False)
          .sign(ca_key, hashes.SHA256()))
     return c.public_bytes(PEM).decode()
+
+
+# ---- the update tool, and updates whose parts are the manifest's own --------------------------------------
+
+from update_tool import _update_tool  # noqa: E402
+
+UPDATE_TOOL = _update_tool()
+
+
+@pytest.fixture(autouse=True)
+def update_tool(monkeypatch):
+    monkeypatch.setenv("GS_MENDER_ARTIFACT", UPDATE_TOOL)
+    return UPDATE_TOOL
+
+
+VERSION = b'{"format":"mender","version":3}'
+_PARTS: dict[bytes, tuple[bytes, bytes]] = {}
+
+
+def header_of(name: str) -> bytes:
+    """An update's header.tar.gz whose header-info names it `name`, as the update tool writes it."""
+    import io
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as t:
+        for n, data in (("header-info", json.dumps({"payloads": [{"type": "theia-swp"}], "artifact_provides": {
+                "artifact_name": name}, "artifact_depends": {"device_type": ["t"]}}).encode()),
+                        ("headers/0000/type-info", b'{"type":"theia-swp"}')):
+            info = tarfile.TarInfo(n)
+            info.size = len(data)
+            t.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def an_update(name: str = "app-1.2.3-arm64", header_name: str | None = None) -> tuple[bytes, bytes, bytes]:
+    """(manifest, header, version) of an update called `name`, whose header and version are the manifest's own
+    lines; the header may say another name. The payload's lines are made up: the signer never sees a payload."""
+    import hashlib
+    header = header_of(header_name or name)
+    lines = [f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  data/0000/{name}.tar.gz",
+             f"{hashlib.sha256(secrets.token_bytes(8)).hexdigest()}  data/0000/version.txt",
+             f"{hashlib.sha256(header).hexdigest()}  header.tar.gz",
+             f"{hashlib.sha256(VERSION).hexdigest()}  version"]
+    manifest = ("\n".join(lines) + "\n").encode()
+    _PARTS[manifest] = (header, VERSION)
+    return manifest, header, VERSION
+
+
+def parts(manifest: bytes) -> tuple[bytes, bytes]:
+    """The header and version an_update made for this manifest (none for a manifest made otherwise)."""
+    return _PARTS.get(manifest, (b"", b""))

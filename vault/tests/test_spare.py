@@ -242,13 +242,13 @@ def test_the_signer_never_opens_the_spare_vault(place, vault):
     import shutil
     shutil.rmtree(place)                       # the disk is put away
     from test_release import a_manifest, release_request, verifies
-    from conftest import ssh_key
+    from conftest import parts, ssh_key
     from gs_vault import people
     key, pub = ssh_key(vault.parent / "ssh")
     people.add("a", "rita", ["release"], pub)
     m = a_manifest()
     text, sig = release_request(key, "a", "rita", m)
-    out = signer.release_signature("a", text, sig, m)
+    out = signer.release_signature("a", text, sig, m, *parts(m))
     assert verifies("a", m, out)                                   # the working key's signature
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature

@@ -23,7 +23,7 @@ def host(tmp_path, monkeypatch):
     spare = tmp_path / "security-vault-spare"
     spare.mkdir(mode=0o700)
     env = {"PATH": os.environ["PATH"], "GS_VAULT_DIR": str(tmp_path / "security-vault"), "GS_VAULT_SPARE_DIR": str(spare),
-           "PYTHONPATH": str(REPO / "vault")}
+           "PYTHONPATH": str(REPO / "vault"), "GS_MENDER_ARTIFACT": os.environ["GS_MENDER_ARTIFACT"]}
 
     def ctl(*args: str, stdin: bytes = b"") -> subprocess.CompletedProcess:
         return subprocess.run([sys.executable, "-m", "gs_vault.vaultctl", *args], input=stdin, env=env, capture_output=True,

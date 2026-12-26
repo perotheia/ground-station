@@ -88,7 +88,8 @@ def station(tmp_path, monkeypatch):
     keyfile.write_text(os.environ["GS_API_KEY"] + "\n")
     yield {"tmp": tmp_path, "url": f"http://127.0.0.1:{port}", "vault": tmp_path / "security-vault",
            "env": {"PATH": os.environ["PATH"], "HOME": str(home), "GS_API": f"http://127.0.0.1:{port}",
-                   "GS_API_KEY_FILE": str(keyfile), "THEIA_PERSON": "rita", "THEIA_FLEET": "main"}}
+                   "GS_API_KEY_FILE": str(keyfile), "THEIA_PERSON": "rita", "THEIA_FLEET": "main",
+                   "MENDER_ARTIFACT": os.environ["MENDER_ARTIFACT"]}}
     server.should_exit = True
     t.join(timeout=10)
 
@@ -308,7 +309,8 @@ def test_for_a_key_from_before_the_signature_is_byte_for_byte_the_update_tools_o
         keyfile = tmp_path / "k"
         keyfile.write_text(os.environ["GS_API_KEY"])
         env = {"PATH": os.environ["PATH"], "HOME": str(home), "GS_API": f"http://127.0.0.1:{port}",
-               "GS_API_KEY_FILE": str(keyfile), "THEIA_PERSON": "rita", "THEIA_FLEET": "before"}
+               "GS_API_KEY_FILE": str(keyfile), "THEIA_PERSON": "rita", "THEIA_FLEET": "before",
+               "MENDER_ARTIFACT": os.environ["MENDER_ARTIFACT"]}
         w = ma.w
         r = subprocess.run([sys.executable, str(TOOL), str(w / "unsigned.mender"), "--out", str(w / "ours.mender"),
                             "--pubkey-out", str(w / "pub.pem")], env=env, capture_output=True, text=True, timeout=120)
@@ -392,3 +394,41 @@ def test_the_station_gives_both_public_halves_of_the_release_key(station, monkey
     assert both["spare"] == "emulated" and "PRIVATE" not in json.dumps(both)
     from gs_api import vault_client
     assert [n for n in vault_client.notices() if n.startswith("fleet main: spare: emulated")]
+
+
+def test_the_tool_writes_nothing_when_the_update_tools_check_of_the_whole_file_refuses(station):
+    """release-sign.py lays the signature in and has the update tool check the WHOLE file before anything is written:
+    a payload changed after the approval is caught there (vault/tests/test_mender_sign.py shows the update tool
+    refusing such a file). Here the update tool changes the payload on its way, as a change after the approval
+    would, and refuses; the output is not written and the source is as it was."""
+    src = station["tmp"] / "app.mender"
+    an_update(src)
+    before = src.read_bytes()
+    out = station["tmp"] / "signed.mender"
+    changer = station["tmp"] / "changer.sh"
+    changer.write_text(f"""#!/bin/sh
+# the payload is changed after the approval, then the real update tool checks the file
+[ "$1" = validate ] || exec {os.environ['MENDER_ARTIFACT']} "$@"
+python3 - "$4" <<'PY'
+import io, sys, tarfile
+p = sys.argv[1]
+with tarfile.open(p) as t:
+    parts = [(m, t.extractfile(m).read()) for m in t.getmembers()]
+buf = io.BytesIO()
+with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as t:
+    for m, d in parts:
+        if m.name.startswith("data/"):
+            d = d[:-40] + bytes(40)
+        m.size = len(d)
+        t.addfile(m, io.BytesIO(d))
+open(p, "wb").write(buf.getvalue())
+PY
+exec {os.environ['MENDER_ARTIFACT']} "$@"
+""")
+    changer.chmod(0o755)
+    r = _sign(station, str(src), "--out", str(out), MENDER_ARTIFACT=str(changer))
+    assert r.returncode != 0 and "the update tool refuses the signed file" in r.stderr, r.stderr
+    assert not out.exists() and src.read_bytes() == before
+    assert not list(station["tmp"].glob("release-sign-*"))
+    r = _sign(station, str(src), "--out", str(out))                                     # control: the real tool
+    assert r.returncode == 0 and out.is_file(), r.stderr

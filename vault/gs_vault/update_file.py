@@ -97,6 +97,12 @@ def read_header(path: Path) -> bytes:
         return tar.extractfile("header.tar.gz").read()
 
 
+def read_version(path: Path) -> bytes:
+    """The file's version part as it is (read_update has checked it against the manifest)."""
+    with tarfile.open(path, "r:") as tar:
+        return tar.extractfile("version").read()
+
+
 def write_signed(src: Path, out: Path, manifest_sig: bytes) -> None:
     """The same file with manifest.sig after manifest; every other part as it was, in its order."""
     tmp = out.with_name(out.name + ".signing")

@@ -26,7 +26,7 @@ from pathlib import Path
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from . import certs, store, update_file
+from . import certs, mender, store, update_file
 from .store import AT_THE_HOST, Refused
 
 PEM = serialization.Encoding.PEM
@@ -219,7 +219,7 @@ def sign(fleet: str, src: Path, out: Path) -> dict:
         if not key_file.is_file():
             raise Refused(f"the spare vault holds no key for the fleet {fleet!r} ({key_file.parent}): is the "
                           "right disk mounted?", 409)
-        key = serialization.load_pem_private_key(key_file.read_bytes(), password=None)
+        key = serialization.load_pem_private_key(key_file.read_bytes(), password=None)      # read only to check it is the spare's pair
         public = serialization.load_pem_public_key((release / "spare.pub").read_bytes())
         checksum = certs.key_checksum(public)
         if certs.key_checksum(key.public_key()) != checksum:
@@ -231,13 +231,18 @@ def sign(fleet: str, src: Path, out: Path) -> dict:
             raise Refused(str(e).replace(str(src), "the file"), 422) from None
         signer.a_manifest(manifest)
         more = {"artifact": artifact, "manifest_sha256": hashlib.sha256(manifest).hexdigest(), "key_sha256": checksum}
-        raw = certs.manifest_signature(key, manifest)
-        if not certs.manifest_signature_holds(public, manifest, raw):
-            raise Refused("the signature does not verify with the spare's public half: nothing is written", 500)
+        # the update tool signs the whole file, and checks it with the spare's public half before it is given out
+        signing = out.with_name(out.name + ".signing")
+        try:
+            mender.sign_file(key_file, src, signing)
+            ok, said = mender.validate(release / "spare.pub", signing)
+            if not ok:
+                raise Refused(f"the update tool's check refuses the signed file ({said}): nothing is written", 500)
+            os.replace(signing, out)
+        finally:
+            signing.unlink(missing_ok=True)
     except Refused as e:
         store.log(fleet, what, AT_THE_HOST, False, e.reason, **more)
         raise
-    import base64
-    update_file.write_signed(src, out, base64.b64encode(raw))
     store.log(fleet, what, AT_THE_HOST, True, spare=True, **more)
     return {"fleet": fleet, **more}

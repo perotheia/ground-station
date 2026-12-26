@@ -218,8 +218,9 @@ sudo umount /mnt/spare                               # and the disk goes where t
 #    and no command can know it: the fleet owner looks at the spare's disk when they look at the vault.
 #    THE DAY THE SPARE IS NEEDED the fleet owner signs an update with it, here, the disk mounted for that run.
 #    No person's signature is asked: holding the disk is the proof. The command checks the file against its
-#    manifest as the release tool does, signs the manifest and nothing else, and the vault's log has the line
-#    (the update's name, the checksum, the spare, at the host). The signer itself never has the spare:
+#    manifest as the release tool does, has the update tool (mender-artifact sign) sign it and checks the whole
+#    file with the spare's public half (mender-artifact validate) before it gives it out, and the vault's log has
+#    the line (the update's name, the checksum, the spare, at the host). The signer itself never has the spare:
 #      dc run --rm --no-deps -T -v /mnt/spare/security-vault-spare:/security-vault-spare gs-vault \
 #        vaultctl spare-sign main < <unsigned update>.mender > <signed>.mender
 publish() { docker exec -i gs-api python -c "
@@ -236,6 +237,12 @@ dc exec -T gs-vault vaultctl release-key main --spare > artifact-verify-key-spar
 #    update's checksum with their own SSH key; the tools carry the request to the signer:
 #      THEIA_PERSON=<name> THEIA_FLEET=main tools/swp-publish.sh <app>-<ver>-<abi>.mender    # build, sign, upload
 #      THEIA_PERSON=<name> THEIA_FLEET=main tools/release-sign.py <any unsigned update>.mender   # sign a given file as it is
+#    The signature is made by the update tool, never by code of the station: the signer gives mender-artifact
+#    (4.4.2, copied into gs-vault from the pinned update tool image) the update's version, manifest and header,
+#    which must be the manifest's own, and checks its manifest.sig with openssl. release-sign.py needs
+#    mender-artifact on its own machine too (PATH or MENDER_ARTIFACT): it checks the WHOLE signed file with it
+#    (mender-artifact validate, as a board does) before it writes anything, so a part changed after the approval
+#    is refused there.
 #    Nobody else obtains that signature: not the API key, not a service of the ground station, not this host.
 #    The log names the person, the update and the manifest's checksum. The update's NAME there is the person's
 #    own word in what they signed; what the signature binds is the checksum (the header with the name is a

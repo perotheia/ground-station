@@ -16,6 +16,14 @@ os.environ.setdefault("GS_API_KEY", "test-key")
 os.environ.pop("TS_API_TOKEN", None)
 os.environ.pop("TS_API_TOKEN_FILE", None)
 
+# the signer's update tool (vault/gs_vault/mender.py): the pinned mender-artifact, for the signer in this process and
+# for every tool these tests start (GS_MENDER_ARTIFACT: vaultctl; MENDER_ARTIFACT: tools/release-sign.py)
+import sys  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "vault" / "tests"))
+from update_tool import _update_tool  # noqa: E402
+os.environ.setdefault("GS_MENDER_ARTIFACT", _update_tool())
+os.environ.setdefault("MENDER_ARTIFACT", os.environ["GS_MENDER_ARTIFACT"])
+
 # made up, in the shape the live servers answer; GS_UI_FIXTURES: a folder with real recordings of the same names
 FIXTURES = Path(os.environ.get("GS_UI_FIXTURES") or Path(__file__).parent / "recordings")
 KEY = {"X-GS-Key": "test-key"}

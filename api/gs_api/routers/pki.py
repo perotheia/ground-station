@@ -50,7 +50,8 @@ class ReleaseRequest(BaseModel):
     text: str               # what the person signed, exactly
     signature: str          # their SSH signature over it (ssh-keygen -Y sign)
     manifest: str           # the update's manifest, base64
-    header: str = ""        # its header.tar.gz, base64 (a build tool must send it: its real name is there)
+    header: str             # its header.tar.gz, base64 (the name a board installs is there)
+    version: str            # its version file, base64 (with the manifest and the header: what the update tool signs)
 
 
 @router.post("/release-signature")
