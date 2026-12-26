@@ -191,9 +191,9 @@ def run(env):
         m = page.get_by_test_id("add-device")
         check("with no name yet, the panel says what is missing", "name:" in m.get_by_test_id("station-command-why").inner_text())
         m.locator("input[name=name]").fill("ai64-new")
-        m.locator("input[name=address]").fill("10.0.0.5")
+        m.locator("input[name=address]").fill("192.0.2.5")
         cmd = m.get_by_test_id("station-command").input_value(timeout=5000)
-        want = f'GS=http://127.0.0.1:{PORT} tools/station.py provision ai64-new 10.0.0.5 --worker "$USER" --user debian --role master'
+        want = f'GS=http://127.0.0.1:{PORT} tools/station.py provision ai64-new 192.0.2.5 --worker "$USER" --user debian --role master'
         check("the station's command, ready to paste", cmd == want, cmd)
         key = m.get_by_test_id("gs-pubkey").input_value(timeout=5000)
         check("the GS public key the board must accept", key.startswith(PUBKEY_PREFIX), key[:60])
@@ -207,11 +207,11 @@ def run(env):
         check("the page sent nothing to /api/rigs", sent == [], sent)
 
         # ── 3. without a station's run, nothing is provisioned ──
-        status, body = station("ai64-new", "10.0.0.5", run="")
+        status, body = station("ai64-new", "192.0.2.5", run="")
         check("no run: 403, and the answer names the station's command", status == 403 and "tools/station.py provision" in body.get("detail", ""), body)
 
         # ── 4. a provision that succeeds: the drawer progresses ──
-        station_run(page, "ai64-new", "10.0.0.5")
+        station_run(page, "ai64-new", "192.0.2.5")
         t_open = time.time()
         drawer = page.get_by_test_id("run-drawer")
         check("the page finds the station's run and opens its drawer", "ai64-new" in drawer.locator("h3").inner_text())
@@ -240,7 +240,7 @@ def run(env):
         row = page.get_by_test_id("row-ai64-new")
         expect(row.get_by_test_id("deploy-ai64-new")).to_be_disabled(timeout=10000)
         check("Deploy runtime disabled while a run is active", row.get_by_test_id("deploy-ai64-new").is_disabled())
-        status, body = station("ai64-new", "10.0.0.5")
+        status, body = station("ai64-new", "192.0.2.5")
         check("a second station's run of the same name is 409, with the run", status == 409 and body.get("run_id"), body)
         page.get_by_test_id("row-ai64-new").click()
         t_open = time.time()
@@ -266,7 +266,7 @@ def run(env):
         page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
 
         # ── 8. a failing run: the failed task + message ──
-        station_run(page, "ai64-fail", "10.0.0.7")
+        station_run(page, "ai64-fail", "192.0.2.7")
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
         err = page.get_by_test_id("run-error")
         etxt = err.inner_text() if err.count() else ""
@@ -276,7 +276,7 @@ def run(env):
         page.get_by_test_id("run-drawer").get_by_role("button", name="Close").click()
 
         # ── 9. an opkg (SK-like) rig: skipped by design, no Mender ──
-        station_run(page, "sk-2", "10.0.0.32", role="zonal")
+        station_run(page, "sk-2", "192.0.2.32", role="zonal")
         st = wait_status(page, ["success", "failure"], RUN_S + 15)
         rtxt = page.get_by_test_id("run-result").inner_text() if st == "success" else ""
         check("opkg rig: skipped by design + no Mender", "skipped by design" in rtxt and "no Mender" in rtxt, rtxt[:200])

@@ -17,7 +17,7 @@
 # Usage:
 #   enroll-rig.sh <rig-ssh> <server-ip> [server-host] [admin-email] [admin-pass]
 # e.g.
-#   enroll-rig.sh rig1-central 10.0.0.99
+#   enroll-rig.sh rig1-central 192.0.2.99
 #
 # This installs the 4.x mender-update client (Debian's 3.4.0 is too old for server
 # v4.0.1's deployments API) + seeds a baseline theia-release artifact so the client's

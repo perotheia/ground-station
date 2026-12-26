@@ -71,7 +71,7 @@ def test_place(role, number, link, netid, word):
 def test_a_board_keeps_its_place_through_every_run(wire, mender, colony, ucm):
     """What Add device was told goes with the provision, and with every later runtime: else each board becomes number 0."""
     c = wire()
-    body = {"name": "car-b", "address": "10.0.0.51", "user": "root", "role": "zonal",
+    body = {"name": "car-b", "address": "192.0.2.51", "user": "root", "role": "zonal",
             "machine_instance": 1, "tipc_bearer": "eth0", "tipc_netid": 4801, "run": A_RUN}
     r = c.post("/api/rigs", json=body, headers=KEY)
     assert r.status_code in (200, 201, 202), r.text
@@ -88,7 +88,7 @@ def test_a_board_keeps_its_place_through_every_run(wire, mender, colony, ucm):
 
 def test_a_number_is_there_once(car):
     c, _ = car
-    body = {"name": "car-c", "address": "10.0.0.52", "user": "root", "role": "zonal",
+    body = {"name": "car-c", "address": "192.0.2.52", "user": "root", "role": "zonal",
             "machine_instance": 1, "tipc_bearer": "eth0", "tipc_netid": 4801, "run": A_RUN}
     r = c.post("/api/rigs", json=body, headers=KEY)
     assert r.status_code == 422 and "car-b" in r.json()["detail"]

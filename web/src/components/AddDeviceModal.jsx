@@ -97,7 +97,7 @@ export function AddDeviceModal({ onClose }) {
           {field('Name', <input className="input w-full text-sm font-mono" placeholder="ai64-2" name="name"
                                 value={name} onChange={(e) => setName(e.target.value.toLowerCase())} autoFocus />,
                  'the device identity: Mender id, certificate name, VPN host name')}
-          {field('Address', <input className="input w-full text-sm font-mono" placeholder="10.0.0.22" name="address"
+          {field('Address', <input className="input w-full text-sm font-mono" placeholder="192.0.2.22" name="address"
                                    value={address} onChange={(e) => setAddress(e.target.value)} />,
                  'IPv4 address or host name the Ground Station can ssh to')}
           {field('SSH user', <input className="input w-full text-sm font-mono" name="user"

@@ -80,10 +80,10 @@ def test_provision_needs_the_page_and_never_shows_the_run(station, monkeypatch, 
     station.take_cert(host_cert("station", "station-01", station.request("station-01")))
     monkeypatch.delenv("GS", raising=False)
     with pytest.raises(SystemExit, match="set GS"):
-        station.provision("car-7", "10.0.0.5", "wim", "debian", "master", None)
+        station.provision("car-7", "192.0.2.5", "wim", "debian", "master", None)
     monkeypatch.setenv("GS", "http://192.0.2.1:8090")           # plain http over a network: the host's key is not sent
     monkeypatch.setenv("GS_API_KEY", "the-hosts-key")
     with pytest.raises(SystemExit, match="not sent over a network"):
-        station.provision("car-7", "10.0.0.5", "wim", "debian", "master", None)
+        station.provision("car-7", "192.0.2.5", "wim", "debian", "master", None)
     src = (REPO / "tools" / "station.py").read_text()
     assert "print(word" not in src and "print(run" not in src and "argv" not in src.split("def main")[0]

@@ -15,7 +15,7 @@ AI64_VPN = "100.64.0.60"
 
 
 def _add(client, **body):
-    req = {"name": "rig-new", "address": "10.0.0.50", "user": "debian", "role": "master", "run": A_RUN}
+    req = {"name": "rig-new", "address": "192.0.2.50", "user": "debian", "role": "master", "run": A_RUN}
     req.update(body)
     return client.post("/api/rigs", json=req, headers=KEY)
 
@@ -108,32 +108,32 @@ def test_colony_409_is_passed_on(wire, colony):
 
 
 # ── preflight ────────────────────────────────────────────────────────────────
-HOSTKEY = ("probe 10.0.0.50 failed: @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
+HOSTKEY = ("probe 192.0.2.50 failed: @@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n"
            "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@")
 
 
 @pytest.mark.parametrize("status,body,reason", [
-    (502, {"detail": "probe 10.0.0.50 failed: ssh: connect to host 10.0.0.50 port 22: Connection timed out"},
+    (502, {"detail": "probe 192.0.2.50 failed: ssh: connect to host 192.0.2.50 port 22: Connection timed out"},
      "unreachable"),
-    (502, {"detail": "probe 10.0.0.50 failed: ssh: connect to host 10.0.0.50 port 22: No route to host"},
+    (502, {"detail": "probe 192.0.2.50 failed: ssh: connect to host 192.0.2.50 port 22: No route to host"},
      "unreachable"),
-    (502, {"detail": "probe 10.0.0.50 failed: ssh: connect to host 10.0.0.50 port 22: Connection refused"},
+    (502, {"detail": "probe 192.0.2.50 failed: ssh: connect to host 192.0.2.50 port 22: Connection refused"},
      "unreachable"),
     (502, {"detail": "probe nope.local failed: ssh: Could not resolve hostname nope.local: Name or service not "
                      "known"}, "unreachable"),
-    (502, {"detail": "probe 10.0.0.50: Command '['ssh']' timed out after 20 seconds"}, "unreachable"),
-    (502, {"detail": "probe 10.0.0.50 failed: Warning: Permanently added '10.0.0.50' (ED25519) to the list of "
-                     "known hosts.\r\nfoo@10.0.0.50: Permission denied (publickey,password)."}, "auth"),
+    (502, {"detail": "probe 192.0.2.50: Command '['ssh']' timed out after 20 seconds"}, "unreachable"),
+    (502, {"detail": "probe 192.0.2.50 failed: Warning: Permanently added '192.0.2.50' (ED25519) to the list of "
+                     "known hosts.\r\nfoo@192.0.2.50: Permission denied (publickey,password)."}, "auth"),
     (502, {"detail": HOSTKEY}, "host-key-changed"),
-    (502, {"detail": "probe 10.0.0.50 failed: Host key verification failed."}, "host-key-changed"),
+    (502, {"detail": "probe 192.0.2.50 failed: Host key verification failed."}, "host-key-changed"),
     (200, {"hostname": "board", "sudo": "no"}, "no-sudo"),
     # regression (live T4, 2026-11-19): a login banner filled colony's 200-char error and cut "Permission denied";
     # the GS then said "unreachable". An unrecognised ssh failure is ssh-failed, never unreachable.
-    (502, {"detail": "probe 10.0.0.50 failed: Debian GNU/Linux 13\n\nBeagleBoard.org Debian Trixie Base Image "
-                     "2026-05-19\nSupport: https://bbb.io/debian\ndefault username is [debian]\n\nfoo@10.0.0.50: Pe"},
+    (502, {"detail": "probe 192.0.2.50 failed: Debian GNU/Linux 13\n\nBeagleBoard.org Debian Trixie Base Image "
+                     "2026-05-19\nSupport: https://bbb.io/debian\ndefault username is [debian]\n\nfoo@192.0.2.50: Pe"},
      "ssh-failed"),
-    (502, {"detail": "probe 10.0.0.50 failed: Debian GNU/Linux 13\nSupport: https://bbb.io/debian\n\n"
-                     "foo@10.0.0.50: Permission denied (publickey)."}, "auth"),
+    (502, {"detail": "probe 192.0.2.50 failed: Debian GNU/Linux 13\nSupport: https://bbb.io/debian\n\n"
+                     "foo@192.0.2.50: Permission denied (publickey)."}, "auth"),
 ])
 def test_preflight_errors(wire, colony, status, body, reason):
     colony.probe_result = (status, body)
@@ -142,8 +142,8 @@ def test_preflight_errors(wire, colony, status, body, reason):
     j = r.json()
     assert j["reason"] == reason and isinstance(j["detail"], str) and j["detail"]
     if reason == "auth":
-        assert j["pubkey"] == GS_PUBKEY and "foo@10.0.0.50" in j["detail"]
-    assert colony.probes == [("10.0.0.50", "foo")]
+        assert j["pubkey"] == GS_PUBKEY and "foo@192.0.2.50" in j["detail"]
+    assert colony.probes == [("192.0.2.50", "foo")]
     assert colony.created == []                        # nothing started
 
 
@@ -154,7 +154,7 @@ def test_preflight_passes(wire, colony, sudo):
     r = _add(wire(), runtime_version="0.3.0-trixie-arm64")
     assert r.status_code == 202, r.text
     (cr,) = colony.created
-    assert cr["kind"] == "provision" and cr["host"] == "10.0.0.50"
+    assert cr["kind"] == "provision" and cr["host"] == "192.0.2.50"
     assert cr["extra"] == {"role": "master", "mender_device_id": "rig-new", "ansible_user": "debian",
                            "runtime_version": "0.3.0-trixie-arm64"}
 
@@ -323,11 +323,11 @@ def test_no_auto_accept_when_name_enrolled_with_another_key(wire, colony, mender
     c = wire()
     acc = mender.add_pending("ai64-two", pubkey=old_key)
     mender.accept_device(acc["id"], _set(acc, 0))
-    mender.set_tags(acc["id"], {"name": "ai64-two", "role": "master", "local_ip": "10.0.0.144",
+    mender.set_tags(acc["id"], {"name": "ai64-two", "role": "master", "local_ip": "192.0.2.144",
                                 "remote_ip": "100.64.0.5"})
     tags_before, writes_before = mender.get_tags(acc["id"]), list(mender.tag_writes)
     mender.accepted.clear()
-    run_id = _add(c, name="ai64-two", address="10.0.0.99", role="zonal").json()["run_id"]
+    run_id = _add(c, name="ai64-two", address="192.0.2.99", role="zonal").json()["run_id"]
     mender.add_pending("ai64-two", pubkey=other_board)
     colony.finish(run_id, log=provision_log("ai64-two", vpn="100.64.0.66", mender_key=other_board),
                   vpn_ip="100.64.0.66")
@@ -350,7 +350,7 @@ def test_accept_with_matching_key(wire, colony, mender):
     assert ok and m.accepted == [(d["id"], _set(d))]
 
     c = wire()
-    r = _add(c, name="ai64-new", address="10.0.0.144")
+    r = _add(c, name="ai64-new", address="192.0.2.144")
     run_id = r.json()["run_id"]
     pend = mender.add_pending("ai64-new", pubkey=key)
     stranger = mender.add_pending("someone-else", pubkey=key)
@@ -361,7 +361,7 @@ def test_accept_with_matching_key(wire, colony, mender):
     assert next(x for x in mender.auth if x["id"] == stranger["id"])["status"] == "pending"
     tags = mender.get_tags(pend["id"])
     assert tags["name"] == "ai64-new" and tags["role"] == "master" and tags["rig_class"] == "debian"
-    assert tags["local_ip"] == "10.0.0.144" and tags["remote_ip"] == "100.64.0.77"
+    assert tags["local_ip"] == "192.0.2.144" and tags["remote_ip"] == "100.64.0.77"
     assert tags["base_authority"] == "colony"
 
 
@@ -451,7 +451,7 @@ def FAILED_LOG_FOR(rig):
 def test_runs_survive_restart(wire, colony, mender):
     from gs_api.routers import rigs
     c1 = wire()
-    run_id = _add(c1, name="ai64-proto", address="10.0.0.144").json()["run_id"]
+    run_id = _add(c1, name="ai64-proto", address="192.0.2.144").json()["run_id"]
     running = _add(c1, name="rig-b").json()["run_id"]
     colony.journal[running]["progress"] = {"tasks_done": 1, "current_task": "Set rig_class"}
     colony.finish(run_id, log=provision_log("ai64-proto", vpn=AI64_VPN), vpn_ip=AI64_VPN,
@@ -546,10 +546,10 @@ def test_reachable_address_everywhere(wire, mender, com_calls):
 
     # remote_ip first, then local_ip, never an ipv4_* interface
     tags = lambda **t: {"id": "d", "attributes": [  # noqa: E731
-        {"name": "ipv4_eth0", "value": ["192.168.64.2/24", "10.0.0.144/24"], "scope": "inventory"},
+        {"name": "ipv4_eth0", "value": ["192.168.64.2/24", "192.0.2.144/24"], "scope": "inventory"},
         *({"name": k, "value": v, "scope": "tags"} for k, v in t.items())]}
-    assert addressing.reachable_ip(tags(remote_ip="100.1.2.3", local_ip="10.0.0.144")) == "100.1.2.3"
-    assert addressing.reachable_ip(tags(local_ip="10.0.0.144")) == "10.0.0.144"
+    assert addressing.reachable_ip(tags(remote_ip="100.1.2.3", local_ip="192.0.2.144")) == "100.1.2.3"
+    assert addressing.reachable_ip(tags(local_ip="192.0.2.144")) == "192.0.2.144"
     assert addressing.reachable_ip(tags()) is None
     with pytest.raises(addressing.NoReachableAddress):
         addressing.com_endpoint(tags())
@@ -573,8 +573,8 @@ def test_no_endpoint_built_from_inventory_ipv4():
 @pytest.mark.parametrize("field,value", [
     ("name", "AI64"), ("name", "-ai64"), ("name", "ai64_proto"), ("name", "ai64.proto"), ("name", "ai 64"),
     ("name", "a" * 64), ("name", ""), ("name", "ai64-proto\n"),
-    ("address", "999.1.1.1"), ("address", "host_name"), ("address", "10.0.0.5:22"), ("address", ""),
-    ("address", "-bad.local"), ("address", "10.0.0.5; reboot"),
+    ("address", "999.1.1.1"), ("address", "host_name"), ("address", "192.0.2.5:22"), ("address", ""),
+    ("address", "-bad.local"), ("address", "192.0.2.5; reboot"),
     ("user", "Debian"), ("user", "1user"), ("user", "a" * 33), ("user", "deb ian"),
     ("role", "worker"), ("runtime_version", "0.3.0 && x"),
 ])
@@ -587,7 +587,7 @@ def test_name_validation(wire, colony, field, value):
 
 @pytest.mark.parametrize("body", [
     {"name": "a"}, {"name": "0rig"}, {"name": "a" * 63}, {"name": "ai64-proto"},
-    {"address": "rig.local"}, {"address": "10.0.0.5"}, {"user": "root"}, {"user": "_svc-1"},
+    {"address": "rig.local"}, {"address": "192.0.2.5"}, {"user": "root"}, {"user": "_svc-1"},
     {"role": "zonal"},
 ])
 def test_name_validation_accepts(wire, colony, body):
@@ -624,7 +624,7 @@ def _tagged_device(mender, dev_id, **tags):
     ({"remote_ip": "100.64.0.5", "role": EVIL_ROLE}, "role"),
     ({"remote_ip": "100.64.0.5", "role": "Master"}, "role"),
     ({"remote_ip": "100.64.0.5 -oProxyCommand=touch", "role": "master"}, "address"),
-    ({"remote_ip": "10.0.0.5;reboot", "role": "master"}, "address"),
+    ({"remote_ip": "192.0.2.5;reboot", "role": "master"}, "address"),
     ({"local_ip": "-oProxyCommand=x", "role": "master"}, "address"),
     ({"local_ip": "999.1.1.1", "role": "zonal"}, "address"),
 ])
@@ -706,7 +706,7 @@ def test_colony_error_body_never_relayed(wire, colony, monkeypatch, caplog):
     assert "tskey-auth" not in caplog.text and "422" in caplog.text           # logged, redacted
     assert revoked == ["kid1"]
     # the CLI path (/api/deployments/base) never relays it either
-    r = c.post("/api/deployments/base", json={"rig": "rig-new", "kind": "provision", "ip": "10.0.0.50", "run": A_RUN},
+    r = c.post("/api/deployments/base", json={"rig": "rig-new", "kind": "provision", "ip": "192.0.2.50", "run": A_RUN},
                headers=KEY)
     assert r.status_code == 502 and "tskey" not in r.text and "vpn_authkey" not in r.text
     # a ColonyError never carries the key in its text or body, whoever formats it

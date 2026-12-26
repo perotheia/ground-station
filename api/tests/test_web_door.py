@@ -774,7 +774,7 @@ def test_the_station_tool_provisions_through_the_real_door(door, tmp_path, monke
     monkeypatch.setenv("THEIA_FLEET_DIR", str(d))
     monkeypatch.setenv("THEIA_FLEET", "ours")
     monkeypatch.setenv("GS", f"https://localhost:{door['port']}")
-    got = tool.provision("car-1", "10.0.0.5", "wim", "debian", "master", None)
+    got = tool.provision("car-1", "192.0.2.5", "wim", "debian", "master", None)
     assert (got["role"], got["caller"], got["fleet"], got["uri"]) == ("station", "station-01", "ours", "/api/rigs"), got
     # the same station's files at any other place of the page: refused by the door
     monkeypatch.setenv("THEIA_GS_CERT", str(d / "station.crt"))

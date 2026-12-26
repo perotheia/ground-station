@@ -697,14 +697,14 @@ def test_a_stations_certificate_opens_the_one_call_that_provisions_and_nothing_e
                          ("POST", "/api/pki/board-certificate")):
         r = c.request(method, path, headers=as_station, json={} if method != "GET" else None)
         assert r.status_code == 403 and "opens one call" in r.json()["detail"], (method, path, r.text)
-    body = {"name": "car-b2", "address": "10.0.0.52", "user": "root", "role": "master"}
+    body = {"name": "car-b2", "address": "192.0.2.52", "user": "root", "role": "master"}
     with person(None):
         before = len(colony.created)
     # a person, with a station's good run in hand: refused, here and by the other route that provisions
     run = run_word(["car-b2"], SECOND, station=a_station(SECOND))
     r = c.post("/api/rigs", json={**body, "run": run}, headers=_page(SECOND, "bea"))
     assert r.status_code == 403 and "a station's deed" in r.json()["detail"], r.text
-    r = c.post("/api/deployments/base", json={"rig": "car-b2", "kind": "provision", "ip": "10.0.0.52", "run": run}, headers=_page(SECOND, "bea"))
+    r = c.post("/api/deployments/base", json={"rig": "car-b2", "kind": "provision", "ip": "192.0.2.52", "run": run}, headers=_page(SECOND, "bea"))
     assert r.status_code == 403 and "a station's deed" in r.json()["detail"], r.text
     # the station: without a run, with another station's, with a run for another unit, in another fleet's block
     for bad, headers in (("", as_station), ("not-a-run", as_station), (run_word(["car-b3"], SECOND), as_station),

@@ -38,7 +38,7 @@
    "created": 1795000200.0,
    "started": 1795000201.0,
    "finished": 1795000261.0,
-   "host": "10.0.0.144",
+   "host": "192.0.2.144",
    "extra": {
     "role": "master",
     "runtime_version": "0.3.0-trixie-arm64",
@@ -66,7 +66,7 @@
    "created": 1795000150.0,
    "started": 1795000151.0,
    "finished": 1795000211.0,
-   "host": "10.0.0.145",
+   "host": "192.0.2.145",
    "extra": {
     "role": "master",
     "runtime_version": "0.3.0-trixie-arm64",

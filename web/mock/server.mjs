@@ -9,8 +9,8 @@
 //   env MOCK_RUN_SECONDS (default 20): how long a run takes.
 //
 // Behaviour (pick it with the Add-device fields):
-//   user "wrong"        -> 422 auth          address "10.0.0.250" or "*unreach*" -> 422 unreachable
-//   address "10.0.0.66" -> 422 host-key-changed   user "nosudo" -> 422 no-sudo
+//   user "wrong"        -> 422 auth          address "192.0.2.250" or "*unreach*" -> 422 unreachable
+//   address "192.0.2.66" -> 422 host-key-changed   user "nosudo" -> 422 no-sudo
 //   name containing "fail" -> the run FAILS at "network : join the tailnet"
 //   name starting "sk"     -> an opkg rig (no Mender: named skips, accepted "not-a-mender-rig")
 //   a second POST for a rig with a pending/running run -> 409 {detail, run_id}
@@ -122,16 +122,16 @@ function seed() {
   state = { rigs: {}, runs: [] }
   const add = (r) => { state.rigs[r.name] = { ...r, _applied: true } }
   add({ name: 'ai64-proto', mender_id: 'mock-94b200f0', auth_status: 'accepted', role: 'master',
-        address: '10.0.0.144', vpn_ip: '100.64.0.10', base_version: '0.3.1-trixie-arm64',
+        address: '192.0.2.144', vpn_ip: '100.64.0.10', base_version: '0.3.1-trixie-arm64',
         artifact: 'base-0.3.0-trixie-arm64', com: { state: 'mtls', detail: 'ListMachines over mTLS: 6 machines' } })
   add({ name: 'sk-1', mender_id: null, auth_status: null, role: 'zonal',
-        address: '10.0.0.31', vpn_ip: '100.64.0.11', base_version: '0.3.0-trixie-arm64',
+        address: '192.0.2.31', vpn_ip: '100.64.0.11', base_version: '0.3.0-trixie-arm64',
         artifact: null, com: { state: 'plaintext', detail: 'TLS refused; the rig serves plaintext gRPC' } })
   add({ name: 'ai64-bench', mender_id: 'mock-71de9864', auth_status: 'pending', role: 'zonal',
-        address: '10.0.0.145', vpn_ip: null, base_version: null, artifact: null,
+        address: '192.0.2.145', vpn_ip: null, base_version: null, artifact: null,
         com: { state: 'down', detail: 'connection refused on :7700' } })
   add({ name: 'ai64-lab', mender_id: 'mock-5531c375', auth_status: 'accepted', role: 'master',
-        address: '10.0.0.146', vpn_ip: '100.64.0.12', base_version: '0.2.1-bookworm-arm64', artifact: null,
+        address: '192.0.2.146', vpn_ip: '100.64.0.12', base_version: '0.2.1-bookworm-arm64', artifact: null,
         com: { state: 'unknown', detail: 'not probed yet' } })
   state.artifacts = [
     artifact('wc-0.2.0-bookworm-arm64', true, past + 5000),
@@ -144,8 +144,8 @@ function seed() {
   const board = (name, mender_id, role, number, address, vpn_ip) => add({ name, mender_id, auth_status: 'accepted', role, address, vpn_ip,
     base_version: '0.3.4-trixie-arm64', artifact: 'car-1.0.0-trixie-arm64', com: { state: number ? 'unknown' : 'mtls', detail: 'mock' },
     vehicle: { id: 4801, number, link: 'eth0', board: `${role}-${number}`, problem: null } })
-  board('car-a', 'mock-ca000000', 'master', 0, '10.0.0.151', '100.64.0.21')
-  board('car-b', 'mock-cb000000', 'zonal', 1, '10.0.0.152', '100.64.0.22')
+  board('car-a', 'mock-ca000000', 'master', 0, '192.0.2.151', '100.64.0.21')
+  board('car-b', 'mock-cb000000', 'zonal', 1, '192.0.2.152', '100.64.0.22')
   state.artifacts.unshift({ ...artifact('car-1.0.0-trixie-arm64', true, past + 5000), together: true },
     { ...artifact('car-1.1.0-trixie-arm64', true, past + 6000), together: true },
     { ...artifact('car-1.2.0-trixie-arm64', true, past + 7000), together: true })
@@ -309,9 +309,9 @@ function menderDevices() {
 
 // the gs-api 422 body: {detail, reason[, pubkey]} (pubkey only for auth)
 function preflight(address, user) {
-  if (address === '10.0.0.250' || address.includes('unreach'))
+  if (address === '192.0.2.250' || address.includes('unreach'))
     return { reason: 'unreachable', detail: `${address} is unreachable over ssh: connect timed out after 8 s` }
-  if (address === '10.0.0.66')
+  if (address === '192.0.2.66')
     return { reason: 'host-key-changed', detail: `the ssh host key of ${address} CHANGED since colony first met it` }
   if (user === 'wrong')
     return { reason: 'auth', pubkey: PUBKEY,
@@ -362,7 +362,7 @@ const server = http.createServer(async (req, res) => {
     if (q.get('silent') === '1') {
       state.rigs['ai64-proto'].last_asked = new Date().toISOString()
       state.rigs['ai64-off'] = { name: 'ai64-off', mender_id: 'mock-0ff00000', auth_status: 'accepted', role: 'zonal',
-        address: '10.0.0.147', vpn_ip: null, base_version: '0.3.1-trixie-arm64', artifact: null, _applied: true, _off: true,
+        address: '192.0.2.147', vpn_ip: null, base_version: '0.3.1-trixie-arm64', artifact: null, _applied: true, _off: true,
         group: 'lab',
         last_asked: new Date(Date.now() - 3 * 86400e3).toISOString(),
         com: { state: 'down', detail: 'connection refused on :7700' } }
