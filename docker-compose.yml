@@ -50,9 +50,14 @@ services:
       - mender
 
   gs-api:
-    build: ./api
+    build:
+      context: ./api
+      args:
+        GS_API_UID: "${GS_API_UID:-10502}"
     container_name: gs-api
     restart: unless-stopped   # the station comes back after a reboot of its host
+    # a user of its own: not root, and never the vault's. GS_OWN_PATH and the VPN token file belong to it.
+    user: "${GS_API_UID:-10502}:${GS_API_UID:-10502}"
     # THE HOST'S DOOR (security model, rules N7 "its own host" and A9): gs-api on the host's loopback, with the
     # API key (X-GS-Key), which is a secret of this host and of nobody on a network. It is for what acts at
     # the host itself: colony-api's peers, the host tools, the first operator certificate, a run driven from
@@ -138,13 +143,19 @@ services:
   #   THEIA_WS_DIR  path to the workspace bundle (registry + dist) (default ../theia)
   #   SSH_KEY       path to the private key authorized on the rigs (default ~/.ssh/id_rsa)
   colony-api:
-    build: "${COLONY_DIR:-../colony}/api"
+    build:
+      context: "${COLONY_DIR:-../colony}/api"
+      args:
+        COLONY_API_UID: "${COLONY_API_UID:-10503}"
     container_name: colony-api
     restart: unless-stopped   # the station comes back after a reboot of its host
+    # a user of its own: not root, and never the vault's. The ssh key file (0400) and the journal's volume
+    # belong to it; an existing station gives them to it by the guide's written step, nothing does it by itself.
+    user: "${COLONY_API_UID:-10503}:${COLONY_API_UID:-10503}"
     volumes:
       - "${COLONY_DIR:-../colony}:/colony:ro"          # playbooks + bin/colony
       - "${THEIA_WS_DIR:-../theia}:/workspace:ro"        # registry + dist/manifest
-      - "${SSH_KEY:?set SSH_KEY to the DEDICATED fleet ssh key (never a personal key)}:/root/.ssh/id_rsa:ro"
+      - "${SSH_KEY:?set SSH_KEY to the DEDICATED fleet ssh key (never a personal key)}:/home/colony/.ssh/id_rsa:ro"
       - colony-journal:/var/lib/colony                   # deployment history
       - "${MENDER_CA_PATH:?set MENDER_CA_PATH=<mender-server>/compose/certs/mender.crt}:/run/mender-server-ca.crt:ro"
     environment:

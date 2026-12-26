@@ -46,10 +46,16 @@ MENDER_SERVER_DIR=~/fleet/mender-server ground-station/mender/server/up.sh token
 # 2. secrets + the GS environment
 (umask 077; ssh-keygen -q -t ed25519 -N "" -C fleet-gs@$(hostname) -f secrets/fleet_ssh
  for s in s3_secret gs_api_key colony_api_key; do openssl rand -hex 24 > secrets/$s; done
- mkdir -p secrets/swp-signing secrets/gs-own web-tls theia-ws)   # gs-own: gs-api's own client key; web-tls: the page's certificates
-# the security vault: a folder of the signer's own user (10501, or GS_VAULT_UID), which no other service mounts.
-# A production fleet's vault is not on a machine that developers use (security model, A8).
+ mkdir -p secrets/swp-signing web-tls theia-ws)                  # web-tls: the page's certificates
+# Three services run as users of their own, by number: the signer 10501, gs-api 10502, colony-api 10503
+# (GS_VAULT_UID, GS_API_UID, COLONY_API_UID to change them). What each must read belongs to its number.
+# The security vault is the signer's alone; no other service mounts it. A production fleet's vault is not on
+# a machine that developers use (security model, A8).
 sudo install -d -m 0700 -o 10501 -g 10501 security-vault && sudo chown 10501:10501 web-tls
+sudo install -d -m 0700 -o 10502 -g 10502 secrets/gs-own                                   # gs-api's own client key
+sudo install -m 0400 -o 10503 -g 10503 secrets/fleet_ssh secrets/fleet_ssh.colony-api      # colony-api's copy of the fleet's ssh key
+[ ! -e ~/.config/colony-fleet/ts_api_token ] || sudo install -m 0400 -o 10502 -g 10502 \
+  ~/.config/colony-fleet/ts_api_token secrets/ts_api_token.gs-api                          # gs-api's copy of the VPN token
 (umask 077; cat > ground-station/.env <<ENV
 COMPOSE_PROJECT_NAME=fleet-gs
 MENDER_NETWORK=fleet-mender_default
@@ -67,8 +73,8 @@ GS_API_KEY=$(cat secrets/gs_api_key)
 COLONY_API_KEY=$(cat secrets/colony_api_key)
 COLONY_DIR=$HOME/fleet/colony
 THEIA_WS_DIR=$HOME/fleet/theia-ws
-SSH_KEY=$HOME/fleet/secrets/fleet_ssh
-TS_API_TOKEN_PATH=$HOME/.config/colony-fleet/ts_api_token
+SSH_KEY=$HOME/fleet/secrets/fleet_ssh.colony-api
+TS_API_TOKEN_PATH=$HOME/fleet/secrets/ts_api_token.gs-api
 GS_VAULT_PATH=$HOME/fleet/security-vault
 GS_WEB_TLS_PATH=$HOME/fleet/web-tls
 GS_OWN_PATH=$HOME/fleet/secrets/gs-own
@@ -77,7 +83,7 @@ GS_WEB_PORT=8088
 GS_COM_AGGREGATOR=<the master rig's tailnet address, or no-rig-yet.invalid>:7700
 ENV
 )
-[ -e "$HOME/.config/colony-fleet/ts_api_token" ] || sed -i /^TS_API_TOKEN_PATH=/d ground-station/.env   # or Docker makes a folder of that name
+sudo test -e secrets/ts_api_token.gs-api || sed -i /^TS_API_TOKEN_PATH=/d ground-station/.env   # or Docker makes a folder of that name
 
 # 3. the GS: everything but the page; then the fleet owner's deeds at the host (vaultctl, in the signer's
 #    container); then the page, which does not serve without a fleet's certificate.
@@ -135,10 +141,13 @@ no fleet is in the vault and names the command. Nothing moves a key by itself, a
 key file. Run the move right after the update.
 
 ```sh
-cd ~/fleet && mkdir -p secrets/gs-own web-tls && sudo install -d -m 0700 -o 10501 -g 10501 security-vault \
-  && sudo chown 10501:10501 web-tls
-# in ground-station/.env: take GS_PKI_PATH out; add GS_VAULT_PATH, GS_WEB_TLS_PATH, GS_OWN_PATH as in step 2
-cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; } && dc up -d --build gs-s3 gs-vault colony-api gs-api
+cd ~/fleet && mkdir -p web-tls      # then the four `sudo install` lines of step 2: the vault, gs-own, the two copies
+# in ground-station/.env: take GS_PKI_PATH out; add GS_VAULT_PATH, GS_WEB_TLS_PATH, GS_OWN_PATH and change
+# SSH_KEY and TS_API_TOKEN_PATH to the two copies, as in step 2
+cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; } && dc build
+# colony-api's journal was root's: give the volume to its user, once (nothing does this by itself at a start)
+dc run --rm --user 0 --entrypoint chown colony-api -R 10503:10503 /var/lib/colony
+dc up -d gs-s3 gs-vault colony-api gs-api
 # 1. the boards this station knows. Read the list: a board that is not in a fleet's register is not served.
 dc exec -T gs-api python -m gs_api.hostpki units > ~/fleet/units.json
 # 2. the first deed. Without --yes it shows what it would do and changes nothing. The old places are mounted
@@ -150,8 +159,8 @@ move --units /run/units.json            # read it; then:
 move --units /run/units.json --yes
 # 3. the same CA is now the fleet "main" of the vault. gs-api's own client key is a service's key, not the
 #    fleet's: it goes to gs-api's own folder. The page gets its certificate in the new place.
-sudo install -d -m 0700 ~/fleet/secrets/gs-own/main && sudo mv ~/fleet/secrets/fleet-ca/gs-client.key \
-  ~/fleet/secrets/fleet-ca/gs-client.crt ~/fleet/secrets/gs-own/main/
+sudo install -d -m 0700 -o 10502 -g 10502 ~/fleet/secrets/gs-own/main && sudo mv ~/fleet/secrets/fleet-ca/gs-client.key \
+  ~/fleet/secrets/fleet-ca/gs-client.crt ~/fleet/secrets/gs-own/main/ && sudo chown -R 10502:10502 ~/fleet/secrets/gs-own
 dc exec gs-vault vaultctl web-cert main --ip $TS_IP && dc up -d --build
 # 4. run the checks below. The fleet's keys are now in TWO places, and the station says so at every start and
 #    in `vaultctl fleets`. Up to here the way back is the code from before on the old files.

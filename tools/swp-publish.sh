@@ -151,23 +151,29 @@ PY
     echo "   DRY-RUN: would upload $(basename "$dst") to Mender via $GS_API_CONTAINER (description: ${DESC:-$name via swp-publish})"
     return 0
   fi
-  local tmpn="/tmp/swp-publish-$$-$(basename "$dst")"
-  docker cp "$dst" "$GS_API_CONTAINER:$tmpn" >/dev/null
-  docker exec -i "$GS_API_CONTAINER" python - "$tmpn" "$name" "${DESC:-$name via swp-publish}" <<'PY'
-import os, sys
+  # The artifact goes in on standard input and gs-api keeps it in a file of its own while it uploads:
+  # gs-api runs as its own user, and a file copied into the container would be root's.
+  docker exec -i "$GS_API_CONTAINER" python -c '
+import os, sys, tempfile
 from pathlib import Path
 from gs_api.clients import mender_client
 from gs_api.settings import settings
-f, name, desc = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+name, desc, file_name = sys.argv[1], sys.argv[2], sys.argv[3]
+d = Path(tempfile.mkdtemp(prefix="swp-publish-"))
+f = d / file_name
 m = mender_client(settings())
 try:
+    with open(f, "wb") as out:
+        while chunk := sys.stdin.buffer.read(1 << 20):
+            out.write(chunk)
     print("   uploaded:", name, "id", m.upload_artifact(f, desc))
 finally:
-    os.unlink(f)
+    f.unlink(missing_ok=True)
+    d.rmdir()
 rows = [a for a in m.list_artifacts() if a.get("name") == name]
-print("   in Mender:", ", ".join(f"{a.get('name')} signed={a.get('signed')} size={a.get('size')}" for a in rows) or "NOT LISTED")
+print("   in Mender:", ", ".join("%s signed=%s size=%s" % (a.get("name"), a.get("signed"), a.get("size")) for a in rows) or "NOT LISTED")
 sys.exit(0 if rows else 1)
-PY
+' "$name" "${DESC:-$name via swp-publish}" "$(basename "$dst")" < "$dst"
 }
 
 rc=0
