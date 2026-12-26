@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# tools/swp-publish.sh — sign an application SWP (the output of `theia release-swp`) with the fleet
-# signing key and upload it into the fleet's Mender server, where the GS Releases page lists it and a
+# tools/swp-publish.sh — have an application SWP (the output of `theia release-swp`) signed with the fleet's
+# release key and upload it into the fleet's Mender server, where the GS Releases page lists it and a
 # GS Rollout can deploy it (spec hil-app-ota: G2 artifacts, G3 runtime rule).
 #
-# RUNS ON THE GROUND-STATION HOST (panzer): the signing key never leaves it, and the upload goes
-# through the gs-api container's Mender client (gs-api has no upload endpoint; the Mender token
-# stays in that container's settings, nothing is printed).
+# RUNS ON THE GROUND-STATION HOST. The release key is in the security vault and this tool never sees it:
+# the signer signs the update for a PERSON with the role release, who signs its checksum with their own SSH
+# key (tools/release-sign.py; set THEIA_PERSON to your name as the fleet owner listed it, THEIA_FLEET to the
+# fleet, THEIA_SSH_KEY to your key if it is not ~/.ssh/id_ed25519). The upload goes through the gs-api
+# container's Mender client (gs-api has no upload endpoint; the Mender token stays in that container's
+# settings, nothing is printed).
 #
 # Usage:
 #   tools/swp-publish.sh [--dry-run] [--unsigned] [--device-type T] [--out DIR]
@@ -31,9 +34,11 @@
 #      declared processes / health hook;
 #   3. re-packs it with the pinned mender-artifact (mendersoftware/create-artifact-worker:v4.1.5)
 #      as a `theia-swp` module image, device type theia-rig, meta-data {"requires_runtime": ...}
-#      (the GS G3 rule reads it: the exact runtime, not only the abi), SIGNED with
-#      ~/fleet/secrets/swp-signing/artifact-signing-key.pem;
-#   4. `mender-artifact validate --key artifact-verify-key.pem` (the key colony gives every rig);
+#      (the GS G3 rule reads it: the exact runtime, not only the abi), unsigned; then
+#      tools/release-sign.py has it signed by the signer, for you, and adds the signature to it;
+#   4. `mender-artifact validate --key` with the fleet's public release key as the signer gave it. When
+#      ~/fleet/secrets/swp-signing/artifact-verify-key.pem is there (the key colony gives every rig), it
+#      must be that same key, or nothing is published: the rigs would refuse the update;
 #   5. uploads it to Mender via gs-api (skipped with --dry-run) and lists it back.
 #
 # Example (chariot, the WC HIL SWP):
@@ -45,7 +50,13 @@
 set -euo pipefail
 
 IMG=mendersoftware/create-artifact-worker:v4.1.5
-KEYS="${SWP_SIGNING_DIR:-$HOME/fleet/secrets/swp-signing}"
+RIGS_KEY="${SWP_VERIFY_KEY:-$HOME/fleet/secrets/swp-signing/artifact-verify-key.pem}"   # public: what the rigs hold
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# release-sign.py asks at the host's door, with the host's key from its file (never on a command line)
+export GS_API="${GS_API:-http://127.0.0.1:${GS_HOST_PORT:-8090}}"
+if [ -z "${GS_API_KEY_FILE:-}" ] && [ -z "${GS_API_KEY:-}" ] && [ -r "$HOME/fleet/secrets/gs_api_key" ]; then
+  export GS_API_KEY_FILE="$HOME/fleet/secrets/gs_api_key"
+fi
 GS_API_CONTAINER="${GS_API_CONTAINER:-gs-api}"
 DRY=0; UNSIGNED=0; DTYPE=theia-rig; OUT="$HOME/fleet/hil"; DESC=""; ANY_NAME=0; INPUTS=()
 while [ $# -gt 0 ]; do
@@ -62,12 +73,15 @@ while [ $# -gt 0 ]; do
   esac; shift
 done
 [ ${#INPUTS[@]} -gt 0 ] || { echo "usage: swp-publish.sh [--dry-run] <release-swp .mender|.tar.gz>..." >&2; exit 2; }
-[ "$UNSIGNED" = 1 ] || [ -r "$KEYS/artifact-signing-key.pem" ] || { echo "swp-publish: no signing key in $KEYS" >&2; exit 1; }
-[ -r "$KEYS/artifact-verify-key.pem" ] || { echo "swp-publish: no verify key in $KEYS" >&2; exit 1; }
+[ "$UNSIGNED" = 1 ] || [ -n "${THEIA_PERSON:-}" ] || {
+  echo "swp-publish: who signs? set THEIA_PERSON=<your name as the fleet owner listed it, with the role release>" >&2; exit 1; }
+keysum() { openssl pkey -pubin -in "$1" -outform DER 2>/dev/null | sha256sum | cut -d' ' -f1; }
 mkdir -p "$OUT"; OUT="$(cd "$OUT" && pwd)"
 
 ma() {   # mender-artifact from the pinned image; $W is mounted at /w
-  docker run --rm --user "$(id -u):$(id -g)" --entrypoint mender-artifact -v "$W:/w" "$IMG" "$@"
+  # no network: the tool only reads and writes files. SWP_DOCKER_OPTS: further options (a memory bound).
+  # shellcheck disable=SC2086
+  docker run --rm --network none ${SWP_DOCKER_OPTS:-} --user "$(id -u):$(id -g)" --entrypoint mender-artifact -v "$W:/w" "$IMG" "$@"
 }
 
 publish_one() {
@@ -124,25 +138,27 @@ PY
   if [ -n "$rt$together" ]; then
     printf '{"requires_runtime": "%s"%s}\n' "$rt" "$together" > "$W/meta.json"; meta=(--meta-data /w/meta.json)
   fi
-  local sign=() suffix=""
-  if [ "$UNSIGNED" = 0 ]; then
-    install -m 600 "$KEYS/artifact-signing-key.pem" "$W/.sign.pem"; sign=(--key /w/.sign.pem)
-  else
-    suffix=".unsigned"
-  fi
+  local suffix="" vk=()
+  [ "$UNSIGNED" = 0 ] || suffix=".unsigned"
   ma write module-image --type theia-swp --artifact-name "$name" --device-type "$DTYPE" \
-     "${parts[@]}" "${meta[@]}" "${sign[@]}" --output-path "/w/out.mender" >"$W/write.log" 2>&1 \
+     "${parts[@]}" "${meta[@]}" --output-path "/w/out.mender" >"$W/write.log" 2>&1 \
     || { cat "$W/write.log" >&2; echo "swp-publish: mender-artifact write FAILED for $name" >&2; return 1; }
-  rm -f "$W/.sign.pem"
-  cp "$KEYS/artifact-verify-key.pem" "$W/vk.pem"
   if [ "$UNSIGNED" = 0 ]; then
+    # the signer signs it for THEIA_PERSON; the tool checks the answer and adds manifest.sig, nothing else
+    python3 "$HERE/release-sign.py" "$W/out.mender" --pubkey-out "$W/vk.pem" \
+      || { echo "swp-publish: $name was NOT signed; nothing is published" >&2; return 1; }
+    if [ -r "$RIGS_KEY" ] && [ "$(keysum "$RIGS_KEY")" != "$(keysum "$W/vk.pem")" ]; then
+      echo "swp-publish: REFUSED — the key the rigs hold ($RIGS_KEY) is not this fleet's release key: they would refuse $name" >&2
+      return 1
+    fi
     ma validate --key /w/vk.pem /w/out.mender >"$W/validate.log" 2>&1 \
       || { cat "$W/validate.log" >&2; echo "swp-publish: validate --key FAILED for $name" >&2; return 1; }
-    echo "   signed + validated with artifact-verify-key.pem"
+    echo "   signed by the fleet's release key for $THEIA_PERSON + validated with its public half"
+    vk=(-k /w/vk.pem)
   else
     echo "   UNSIGNED (negative test artifact: a rig with ArtifactVerifyKey refuses it)"
   fi
-  ma read -k /w/vk.pem /w/out.mender 2>/dev/null \
+  ma read "${vk[@]}" /w/out.mender 2>/dev/null \
     | grep -E '^ *(Signature|Compatible types|- Type):|"requires_runtime"' | sed 's/^ */   | /' || true
   local dst="$OUT/$name$suffix.mender"
   mv "$W/out.mender" "$dst"

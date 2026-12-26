@@ -45,6 +45,28 @@ def ca(fleet: str = "") -> dict:
     return vault_client.ask("GET", "/v1/ca", fleet=fleet)
 
 
+class ReleaseRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+    text: str               # what the person signed, exactly
+    signature: str          # their SSH signature over it (ssh-keygen -Y sign)
+    manifest: str           # the update's manifest, base64
+
+
+@router.post("/release-signature")
+def release_signature(req: ReleaseRequest, x_gs_fleet: str = Header(default="")) -> dict:
+    """The fleet's release signature for an update (tools/release-sign.py). The API CARRIES this request and
+    adds nothing to it: the signer gives the signature only when a person with the role release signed this
+    manifest's checksum with their listed SSH key. The API key, the caller's certificate and the door it came
+    by obtain nothing here."""
+    return vault_client.ask("POST", "/v1/release-signature", req.model_dump(), in_fleet=x_gs_fleet)
+
+
+@router.get("/release-key")
+def release_key(fleet: str = "") -> dict:
+    """The public half of a fleet's release key: what a board checks an update with."""
+    return vault_client.ask("GET", "/v1/release-key", fleet=fleet)
+
+
 @router.get("/issued")
 def issued(fleet: str = "") -> dict:
     return vault_client.ask("GET", "/v1/issued", fleet=fleet)

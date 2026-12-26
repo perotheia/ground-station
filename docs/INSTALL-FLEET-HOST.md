@@ -112,22 +112,29 @@ dc exec -T gs-vault vaultctl person-add main <name> --role operator < <their-key
 dc exec gs-vault vaultctl people main                # names, roles, the keys' fingerprints
 #    a second key of the same person (a hardware key and its spare): ... person-add main <name> --another-key < spare.pub
 #    other roles: ... person-roles main <name> --role operator --role release;  gone: ... person-remove main <name>
+#    A person taken off the list gets no new certificate, but the one they hold lasts up to 7 days. When
+#    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and a line with it in
+#    the fleet's list of struck certificates shuts the page to it at once.
 #    The person then gets their certificate THEMSELVES, on their own machine, and every next one the same way
 #    (7 days; the key of the certificate is made there and stays there):
 #      THEIA_FLEET=main THEIA_GS_CA=<the ca.crt they were given> GS=https://<this host in the fleet zone>:8088 \
 #        tools/operator-cert.sh <name>
 #    The host's door gives no person's certificate, with the key or without.
 
-# 4. the OTA signing key (private key stays here) + its public half in the provisioning plane
-#    (until the release signing moves to the signer, work item G5, tools/swp-publish.sh reads it here)
-cd ~/fleet/secrets/swp-signing && (umask 077; openssl genrsa -out artifact-signing-key.pem 3072)
-openssl rsa -in artifact-signing-key.pem -pubout -out artifact-verify-key.pem
+# 4. the release key: its private half is in the vault since `fleet-new` (or the move) and stays there; its
+#    PUBLIC half goes into the provisioning plane, where every rig takes it to check an update with
+cd ~/fleet/secrets/swp-signing && dc exec -T gs-vault vaultctl release-key main > artifact-verify-key.pem
 docker exec -i gs-api python -c "
 import boto3, os, sys
 s3 = boto3.client('s3', endpoint_url=os.environ['S3_ENDPOINT'], aws_access_key_id=os.environ['MINIO_USER'],
                   aws_secret_access_key=os.environ['MINIO_PASSWORD'])
 s3.put_object(Bucket='theia-runtime', Key='provisioning/artifact-verify-key.pem', Body=sys.stdin.buffer.read())" \
   < artifact-verify-key.pem
+#    A RELEASE is signed for a person the fleet owner listed with the role release (step 3), who signs the
+#    update's checksum with their own SSH key; the tools carry the request to the signer:
+#      THEIA_PERSON=<name> THEIA_FLEET=main tools/swp-publish.sh <app>-<ver>-<abi>.mender    # build, sign, upload
+#      THEIA_PERSON=<name> THEIA_FLEET=main tools/release-sign.py <any unsigned update>.mender   # sign a given file as it is
+#    Nobody else obtains that signature: not the API key, not a service of the ground station, not this host.
 ```
 
 ## Checks
@@ -207,8 +214,9 @@ date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no en
   A board's certificate is made by the provisioning, which asks the signer inside the host. For a
   browser, pack the three files: `openssl pkcs12 -export -inkey operator.key -in operator.crt -certfile ca.crt
   -out operator.p12`, and import `ca.crt` as an authority.
-- **OTA**: build + sign a `theia-swp` artifact with the signing key, upload, deploy (`tools/swp-publish.sh`; the
-  commands are in `docs/two-plane-ota-ops.md`).
+- **OTA**: build a `theia-swp` artifact, have it signed with the fleet's release key for a person with the role
+  release, upload, deploy (`THEIA_PERSON=<name> tools/swp-publish.sh`; the commands are in
+  `docs/two-plane-ota-ops.md`). The release key is in the vault; the tool never sees it.
 - Rig classes: Debian rigs get everything; opkg rigs (TI Arago) get the Mender client too, from a pinned
   cross-built tarball in the S3 runtime plane (colony `docs/mender-opkg.md`); what they skip (the apt OS packages,
   the etcd package) is reported as named skips.

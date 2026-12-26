@@ -103,11 +103,13 @@ class GS:
         self.tls = door_tls(self.base)
         self.key = key_for(self.base, key)      # the key is the host's: only to the host's own loopback
 
-    def _req(self, method: str, path: str, body: dict | None = None) -> dict:
+    def _req(self, method: str, path: str, body: dict | None = None, fleet: str = "") -> dict:
         url = f"{self.base}/api{path}"
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(url, data=data, method=method)
         req.add_header("Content-Type", "application/json")
+        if fleet:      # at the host's door: the fleet this call is for. The page names the fleet itself.
+            req.add_header("X-GS-Fleet", fleet)
         if self.key:
             req.add_header("X-GS-Key", self.key)
         try:

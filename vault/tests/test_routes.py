@@ -20,7 +20,7 @@ def test_the_routes_are_these_and_no_deed_of_the_host_is_among_them(http):
     routes = sorted((r.path, sorted(r.methods - {"HEAD"})) for r in app.routes)
     assert routes == [("/healthz", ["GET"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
                       ("/v1/issued", ["GET"]), ("/v1/person-certificate", ["POST"]), ("/v1/relay-sign", ["POST"]),
-                      ("/v1/renew", ["POST"])]
+                      ("/v1/release-key", ["GET"]), ("/v1/release-signature", ["POST"]), ("/v1/renew", ["POST"])]
     for path in ("/v1/fleet-new", "/v1/fleets/a", "/v1/cert", "/v1/web-cert", "/v1/move-in", "/v1/people", "/v1/log",
                  "/v1/person-add", "/v1/person-roles", "/v1/person-remove", "/v1/people/ada"):
         assert http.post(path, json={"fleet": "a"}).status_code in (404, 405)

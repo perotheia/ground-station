@@ -32,6 +32,10 @@ HOST_ROLES = ("gs", "station")
 PERSON_DAYS = {"operator": 7, "service": 1}      # a person's certificate, by its one role
 PERSON_PURPOSE = "person-certificate"
 MAX_TEXT = 8192                                  # a signed text is small: a request, not a file
+RELEASE_PURPOSE = "release-signature"
+MAX_MANIFEST = 65536                             # an update's manifest: a line for each of its parts
+_MANIFEST_LINE = re.compile(r"[0-9a-f]{64}  [^\x00-\x1f\x7f]{1,512}")
+_ARTIFACT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,199}")
 OLD_CA_KEY, OLD_CA_CERT = "ca.key", "ca.crt"
 OLD_RELEASE_KEY, OLD_RELEASE_PUB = "artifact-signing-key.pem", "artifact-verify-key.pem"
 OLD_ISSUED = "issued.jsonl"            # the signer from before wrote a line per certificate here (public things)
@@ -225,6 +229,74 @@ def person_certificate(fleet: str, text: bytes, signature: str) -> dict:
     store.log(fleet, what, f"{role} {name}", True, device_id=name, role=role, serial=out["serial"], ssh_key=key,
               not_before=out["not_before"], not_after=out["not_after"])
     return {**out, "name": name}
+
+
+def _a_manifest(manifest: bytes) -> None:
+    """What the release key signs is an update's manifest and nothing else: lines of a SHA-256 and a part's
+    name, as the update tool writes them, with the two parts every update has."""
+    if not manifest or len(manifest) > MAX_MANIFEST:
+        raise Refused("manifest: the update's manifest file, at most 64 KiB", 413 if manifest else 422)
+    try:
+        lines = manifest.decode("ascii").split("\n")
+    except UnicodeDecodeError:
+        raise Refused("manifest: not an update's manifest", 422) from None
+    if lines[-1] != "" or not all(_MANIFEST_LINE.fullmatch(x) for x in lines[:-1]):
+        raise Refused("manifest: not an update's manifest (a checksum and a name a line)", 422)
+    names = [x[66:] for x in lines[:-1]]
+    if len(set(names)) != len(names) or not {"version", "header.tar.gz"} <= set(names):
+        raise Refused("manifest: not an update's manifest (version and header.tar.gz, each part once)", 422)
+
+
+def release_public_key(fleet: str) -> dict:
+    """The public half of the fleet's release key: what a board checks an update with."""
+    f = store.fleet_dir(fleet) / "release" / "release.pub"
+    if not f.exists():
+        raise Refused(f"the fleet {fleet!r} has no release key", 404)
+    pem = f.read_bytes()
+    pub = serialization.load_pem_public_key(pem)
+    return {"fleet": fleet, "public_key_pem": pem.decode(), "key_sha256": certs.key_checksum(pub),
+            "algorithm": "rsa-pkcs1v15-sha256" if isinstance(pub, rsa.RSAPublicKey) else "ecdsa-p256-sha256"}
+
+
+def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes) -> dict:
+    """The fleet's release key signs an update's manifest, for a person with the role release who signed
+    exactly this manifest's checksum, for this fleet and this update's name, with their listed SSH key.
+    For nobody else: no key of the ground station, no service's or station's certificate, no door.
+    The answer is the signature as the update tool stores it (the file manifest.sig)."""
+    what, who = "a release signature", "unknown"
+    try:
+        person, key, f = _proved_by_a_listed_key(fleet, RELEASE_PURPOSE, text, signature)
+        who = person["name"]
+        if "release" not in person["roles"]:
+            raise Refused(f"the role release is not listed for {who!r}")
+        artifact, want = f.get("artifact"), f.get("manifest_sha256")
+        if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact):
+            raise Refused("artifact: the update's name, in the signed text", 422)
+        _a_manifest(manifest)
+        import hashlib
+        if not isinstance(want, str) or hashlib.sha256(manifest).hexdigest() != want:
+            raise Refused("the manifest is not the one whose checksum this person signed")
+        kf = store.fleet_dir(fleet) / "release" / "release.key"
+        if not kf.exists():
+            raise Refused(f"the fleet {fleet!r} has no release key", 409)
+        rel = serialization.load_pem_private_key(kf.read_bytes(), password=None)
+        if isinstance(rel, rsa.RSAPrivateKey):
+            raw = rel.sign(manifest, padding.PKCS1v15(), hashes.SHA256())
+        elif isinstance(rel, ec.EllipticCurvePrivateKey) and rel.curve.name == "secp256r1":
+            from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+            r, s = decode_dss_signature(rel.sign(manifest, ec.ECDSA(hashes.SHA256())))
+            raw = r.to_bytes(32, "big") + s.to_bytes(32, "big")        # the update tool's form: r and s
+        else:
+            raise Refused("this fleet's release key is of a kind the update client does not check", 409)
+    except Refused as e:
+        try:
+            store.log(fleet, what, who, False, e.reason)
+        except Refused:
+            pass
+        raise
+    store.log(fleet, what, f"release {who}", True, artifact=artifact, manifest_sha256=want, ssh_key=key)
+    return {**release_public_key(fleet), "artifact": artifact, "manifest_sha256": want,
+            "signature": base64.b64encode(raw).decode()}
 
 
 @_logged("a board's certificate on the API's word (until sec/G4a)")

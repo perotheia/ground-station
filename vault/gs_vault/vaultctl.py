@@ -5,6 +5,7 @@
     docker compose exec -T gs-vault vaultctl cert FLEET --role gs|station NAME < request.csr > NAME.crt
     docker compose exec gs-vault vaultctl web-cert FLEET [--name N]... [--ip A]...
     docker compose exec gs-vault vaultctl ca-key-id FLEET
+    docker compose exec -T gs-vault vaultctl release-key FLEET > artifact-verify-key.pem     (the PUBLIC half)
     docker compose exec gs-vault vaultctl people FLEET
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --role operator [--role release] < their-key.pub
     docker compose exec -T gs-vault vaultctl person-add FLEET NAME --another-key < their-spare-key.pub
@@ -60,6 +61,8 @@ def main(argv: list[str] | None = None) -> int:
     pr.add_argument("--role", action="append", default=[], choices=people.ROLES, required=True)
     pd = sub.add_parser("person-remove", help="take a person, or one of their keys, off the list")
     pd.add_argument("fleet"), pd.add_argument("name"), pd.add_argument("--key", default="", help="one key's fingerprint")
+    sub.add_parser("release-key", help="the PUBLIC half of the fleet's release key, as PEM: what a board checks "
+                                       "an update with").add_argument("fleet")
     lg = sub.add_parser("log", help="the fleet's log, newest last")
     lg.add_argument("fleet"), lg.add_argument("--last", type=int, default=50)
     m = sub.add_parser("move-in", help="a station's CA and release key from before become a fleet of the vault")
@@ -104,6 +107,8 @@ def main(argv: list[str] | None = None) -> int:
             signer.person_remove(a.fleet, a.name, a.key)
             print(f"{a.name!r}: " + ("that key obtains nothing any more." if a.key else "off the list.") +
                   " A certificate given before lasts until it ends (at most 7 days); to end it sooner, strike its serial.")
+        elif a.cmd == "release-key":
+            sys.stdout.write(signer.release_public_key(a.fleet)["public_key_pem"])
         elif a.cmd == "log":
             for r in store.log_lines(a.fleet, a.last):
                 print(json.dumps(r, sort_keys=True))

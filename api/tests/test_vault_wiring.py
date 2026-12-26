@@ -32,9 +32,9 @@ def _csr(cn: str) -> str:
 
 
 def test_no_file_of_the_api_the_fleet_tools_or_the_page_opens_a_fleets_key():
-    """Read from the tree: the vault's folder and a CA's key file are named in vault/ only.
-    tools/swp-publish.sh still reads the release key from its old place; sec/G5 takes that away."""
-    words = re.compile(r"ca\.key|security-vault|GS_VAULT_DIR|GS_VAULT_PATH|_private_ca|release\.key")
+    """Read from the tree: the vault's folder, a CA's key file and a release key's file are named in vault/
+    only. (tools/swp-publish.sh read the release key from a folder of the host until sec/G5.)"""
+    words = re.compile(r"ca\.key|security-vault|GS_VAULT_DIR|GS_VAULT_PATH|_private_ca|release\.key|artifact-signing-key")
     found = []
     for top in ("api/gs_api", "fleet", "tools", "web", "enroll", "contrib"):
         for f in (REPO / top).rglob("*"):

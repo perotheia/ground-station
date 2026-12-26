@@ -5,6 +5,8 @@ No key and no token opens anything here. A route that gives a signature takes a 
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
 import logging
 from urllib.parse import unquote
@@ -111,6 +113,26 @@ def person_certificate(req: PersonRequest, x_gs_fleet: str = Header(default=""))
     """The one thing the page's open place does. The fleet is the page block's (or the station's first); the
     signed text must be for that fleet. Nothing else of the request is believed: the listed key proves it."""
     return signer.person_certificate(_fleet(x_gs_fleet), req.text.encode(), req.signature)
+
+
+class ReleaseRequest(PersonRequest):
+    manifest: str = Field(max_length=90000)                  # the update's manifest, base64
+
+
+@app.post("/v1/release-signature")
+def release_signature(req: ReleaseRequest, x_gs_fleet: str = Header(default="")) -> dict:
+    """The fleet's release signature over an update's manifest, for a person with the role release who signed
+    this manifest's checksum with their listed key. Whoever carries the request here adds nothing to it."""
+    try:
+        manifest = base64.b64decode(req.manifest, validate=True)
+    except (binascii.Error, ValueError):
+        raise Refused("manifest: not base64", 422) from None
+    return signer.release_signature(_fleet(x_gs_fleet), req.text.encode(), req.signature, manifest)
+
+
+@app.get("/v1/release-key")
+def release_key(fleet: str = "") -> dict:
+    return signer.release_public_key(_fleet(fleet))
 
 
 class RelaySign(BaseModel):
