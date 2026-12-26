@@ -12,7 +12,7 @@
 # the harness proves the wire today.
 #
 # Usage (on the fleet host, e.g. dalek):
-#   up.sh up                    # clone (if needed) + compose up -d
+#   MENDER_BIND="127.0.0.1 <VPN address>" up.sh up    # clone (if needed) + compose up -d, answering there only
 #   up.sh user <email> <pass>   # create the initial admin
 #   up.sh token <email> <pass>  # mint a PAT, print `export MENDER_TOKEN=…`
 #   up.sh down                  # compose down
@@ -46,6 +46,17 @@ services:
     environment:
       DEPLOYMENTS_PRESIGN_SECRET: "${MENDER_PRESIGN_SECRET:?}"
 YML
+    # Where the gateway answers. Upstream publishes 80 and 443 on EVERY address of the host, and Docker's rules go
+    # past ufw. Kept beside the checkout, so that a later call without MENDER_BIND does not open it again.
+    [ -z "${MENDER_BIND:-}" ] || printf '%s\n' "$MENDER_BIND" > "$WORK/.gateway-bind"
+    if [ -s "$WORK/.gateway-bind" ]; then
+        printf '  traefik:\n    ports: !override\n' >> "$WORK/docker-compose.override.yml"
+        for a in $(cat "$WORK/.gateway-bind"); do printf '      - "%s:443:443"\n' "$a" >> "$WORK/docker-compose.override.yml"; done
+    elif [ "$ACTION" = up ]; then
+        echo "[server] MENDER_BIND is not set: on which addresses may the gateway answer? E.g. MENDER_BIND=\"127.0.0.1 <VPN address>\"" >&2
+        echo "[server] (127.0.0.1 is needed by this script; 0.0.0.0 is every network of this host)" >&2
+        exit 2
+    fi
 }
 WORK="${MENDER_SERVER_DIR:-$HOME/mender-server}"
 REPO="https://github.com/mendersoftware/mender-server.git"
@@ -97,7 +108,7 @@ case "$ACTION" in
     email="${2:?usage: up.sh user <email> <pass>}"; pass="${3:?password required}"
     _secrets
     cd "$WORK"
-    docker compose exec -T useradm useradm create-user --username "$email" --password "$pass"
+    docker compose exec -T useradm useradm create-user --username "$email" --password "$pass" </dev/null   # exec reads what follows in a pasted block
     echo "[server] admin '$email' created"
     ;;
 

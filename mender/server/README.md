@@ -13,6 +13,7 @@ it calls this script.
 ## Usage
 
 ```sh
+export MENDER_BIND="127.0.0.1 <VPN address>"   # where the gateway answers; kept for later calls
 mender/server/up.sh up                    # clone (if needed) + compose up -d
 mender/server/up.sh user <email> <pass>   # create the initial admin
 mender/server/up.sh token <email> <pass>  # mint a PAT, print `export MENDER_TOKEN=…`
