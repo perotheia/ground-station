@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from ..auth import require_key
 from ..clients import mender_client, plane_client, resolve_fleet, split_error
 from ..colony_client import colony_client
+from ..checks import recorded
 from .artifacts import refuse_together
 from .devices import _epoch, _flatten  # shared device helpers
 from .rigs import vehicle_of_rig
@@ -41,8 +42,11 @@ def list_deployments() -> dict:
         st, data, _ = m._req("GET", f"{m.dep}?per_page=100")  # noqa: SLF001
         if st != 200:
             raise RuntimeError(f"[{st}] {data.decode(errors='replace')[:200]}")
+        made = recorded()
         for d in json.loads(data or b"[]"):
             d["authority"] = "app"
+            # made straight at Mender's server, so nothing was checked; None: this station does not write its own down
+            d["past_station"] = None if made is None else d.get("id") not in made
             rows.append(d)
     except Exception as e:  # noqa: BLE001
         errors["app"] = str(e)
@@ -333,6 +337,7 @@ class AppRolloutRequest(BaseModel):
     artifact_name: str               # a Mender artifact (GET /api/artifacts)
     devices: list[str]               # Mender device ids (or Fleet names); one device = HIL
     name: str | None = None          # the deployment name; default gs-ui:<artifact>:<devices>:<UTC time>
+    check_only: bool = False         # only say which devices it fits (gs_api/checks.py); nothing is sent
 
 
 @router.post("/app", status_code=201, dependencies=[Depends(require_key)])
@@ -341,8 +346,12 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
     Mender: the artifact exists, every device is an accepted Mender device of a compatible device type,
     and (G3) an app SWP's required runtime is the one each device's base runtime provides (the
     base_version from the Fleet data) — 422 with the reason otherwise. An UNSIGNED artifact is
-    allowed (the rig refuses it); the answer says `signed: false`."""
+    allowed (the rig refuses it); the answer says `signed: false`.
+
+    Where the station has a check for this kind of update (gs_api/checks.py), each device has its own answer: those that it does not
+    fit get nothing and are in `refused` with the reason, the others get it. 422 when it fits none."""
     from fastapi import Response
+    from ..checks import refusals
     from . import rigs
     from .artifacts import list_summaries, runtime_refusal
     s = settings()
@@ -404,6 +413,17 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
         targets.append(row)
     if refused:
         raise HTTPException(status_code=422, detail="runtime mismatch: " + "; ".join(refused))
+    try:
+        no = refusals(m, req.artifact_name, [r["mender_id"] for r in targets])
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(status_code=502, detail=f"the check: {e}")
+    not_fit = [{"id": r["mender_id"], "name": r["name"], "why": no[r["mender_id"]]} for r in targets if r["mender_id"] in no]
+    targets = [r for r in targets if r["mender_id"] not in no]
+    if req.check_only:
+        return {"id": None, "artifact_name": req.artifact_name, "kind": art["kind"], "signed": signed,
+                "devices": [{"id": r["mender_id"], "name": r["name"]} for r in targets], "refused": not_fit}
+    if not targets:
+        raise HTTPException(status_code=422, detail=f"{req.artifact_name} fits none: " + "; ".join(f"{x['name']}: {x['why']}" for x in not_fit))
     ids = [r["mender_id"] for r in targets]
     names = [r["name"] for r in targets]
     # the time makes it a name of its own: the same update to the same devices again is another rollout
@@ -414,7 +434,7 @@ def create_app_rollout(req: AppRolloutRequest) -> dict:
     except Exception as e:  # noqa: BLE001
         raise HTTPException(status_code=502, detail=f"create deployment: {e}")
     return {"id": dep_id, "name": name, "artifact_name": req.artifact_name, "kind": art["kind"],
-            "signed": signed, "devices": [{"id": i, "name": n} for i, n in zip(ids, names)]}
+            "signed": signed, "devices": [{"id": i, "name": n} for i, n in zip(ids, names)], "refused": not_fit}
 
 
 @router.get("/{dep_id}/outcome")
