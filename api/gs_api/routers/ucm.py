@@ -62,7 +62,7 @@ def _door(device_id: str) -> tuple[dict, str]:
         raise HTTPException(status_code=404, detail="device not found")
     row = next((r for r in rigs.fleet(Response(), com=False) if r.get("mender_id") == device_id), None)
     if row:
-        fleetbind.check([row["name"]], serve=True)
+        fleetbind.check([row.get("unit") or row["name"]], serve=True)
         if (row.get("vehicle") or {}).get("number", 0) != 0:
             raise HTTPException(status_code=409, detail=f"{row['name']} is board {row['vehicle']['number']} of its vehicle: "
                                                         "its update goes with the vehicle's (POST /api/vehicles/<id>/update)")

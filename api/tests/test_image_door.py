@@ -88,3 +88,17 @@ def test_a_second_board_of_a_vehicle_has_no_door_of_its_own(wire, mender, colony
     r = wire().post(f"/api/ucm/{b}/image/install", headers=KEY, json={})
     assert r.status_code == 409 and "goes with the vehicle's" in r.json()["detail"]
     assert not door.calls
+
+
+def test_the_register_is_asked_by_the_unit_not_by_the_shown_name(wire, mender, colony, door, monkeypatch):
+    """A car's name in the fleet list is its host's; the register knows it by its Mender identity (the unit id)."""
+    from gs_api import fleetbind
+    did = _board(mender, colony, "a8bb66b7-0000-4000-8000-000000000001", 0, address="100.64.0.100")
+    mender.set_tags(did, {"name": "pi4-bench"})          # the host's name, as an IVX car shows it
+    units = {"a8bb66b7-0000-4000-8000-000000000001": {"fleet": "main", "state": "active"}}
+    monkeypatch.setattr(fleetbind, "register", lambda: {"default": "main", "units": units})
+    c = wire()
+    assert c.get(f"/api/ucm/{did}/image", headers=KEY).status_code == 200
+    units.clear()
+    r = c.get(f"/api/ucm/{did}/image", headers=KEY)
+    assert r.status_code == 403 and "a8bb66b7" in r.text, "a unit out of the register is not served"

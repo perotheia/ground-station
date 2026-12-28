@@ -991,6 +991,7 @@ def fleet(response: Response, com: bool = True) -> list:
         role = attrs.get("role") or pextra.get("role")
         rows.append({
             "name": name, "own_name": attrs.get("name") or ident,   # null: only a host name, which others share
+            "unit": ident,                    # the Mender identity: the unit in the fleet's register (its name may be a host name)
             "source": "mender+colony", "mender_id": a.get("id"),
             "auth_status": a.get("status"),
             # what tells two devices of one host name apart (images of one build share it)
