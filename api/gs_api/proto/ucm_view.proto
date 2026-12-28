@@ -39,10 +39,27 @@ message UcmBoardReply {
     bool sm_ok = 4;
 }
 
+// One board's own image, on a person's word (theia ea17965d and later): the station says what, a person says when.
+message UcmImageCall { }
+message UcmImage {
+    bool valid = 1;
+    string runs = 2;
+    string offered = 3;
+    uint32 step = 4;
+    string reason = 5;
+    uint64 checked_at = 6;
+    uint64 at = 7;
+}
+message UcmCheckCall { }
+message UcmInstallCall { string release = 1; }
+
 service UcmView {
     rpc Start       (UcmStartCall)    returns (UcmAnswer);
     rpc Go          (UcmWordCall)     returns (UcmAnswer);
     rpc Back        (UcmWordCall)     returns (UcmAnswer);
     rpc GetCampaign (UcmCampaignCall) returns (UcmCampaign);
     rpc GetBoard    (UcmBoardCall)    returns (UcmBoardReply);
+    rpc GetImage    (UcmImageCall)    returns (UcmImage);
+    rpc Check       (UcmCheckCall)    returns (UcmAnswer);
+    rpc Install     (UcmInstallCall)  returns (UcmAnswer);
 }

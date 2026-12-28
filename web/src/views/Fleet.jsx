@@ -105,6 +105,44 @@ function TimelineEvent({ e }) {
 // The device side panel: the Mender merged timeline (Mender devices) + the
 // provisioning / deploy runs of the rig (every row, colony-only included). The
 // addresses are read-only: they come from the provision (no Set-IP / Add-to-VPN).
+// The board's own update, on a person's word: what it runs, what the station's deployment offers it, the step it is at.
+// Check makes the board ask the update server; Install lets in the release on offer. UCM on the board refuses another
+// release, a car that is not parked, or a step under way, and its reason is shown as it says it.
+function BoardUpdate({ device }) {
+  const [img, setImg] = useState(null)
+  const [err, setErr] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [said, setSaid] = useState(null)
+  const load = () => api.boardImage(device.mender_id).then((r) => { setImg(r); setErr(null) }).catch((e) => setErr(e.message))
+  useEffect(() => { load() }, [device.mender_id])  // eslint-disable-line react-hooks/exhaustive-deps
+  async function ask(what, call) {
+    setBusy(true); setSaid(null)
+    try { await call(); setSaid(`${what}: accepted`) } catch (e) { setSaid(`${what}: ${e.message}`) }
+    setBusy(false); load()
+  }
+  const offered = img?.offered
+  return (
+    <div className="text-xs mb-3 border-b border-edge/40 pb-2">
+      <div className="font-semibold text-slate-200 mb-1">Board update</div>
+      {err && <div className="text-muted">{err}</div>}
+      {img && (
+        <div className="flex gap-3 flex-wrap mb-1">
+          <span className="text-muted">runs: <span className="font-mono text-slate-300">{img.runs || '—'}</span></span>
+          <span className="text-muted">offered: <span className="font-mono text-slate-300">{offered || '—'}</span></span>
+          <span className="text-muted">step: <span className="text-slate-300">{img.step}</span>{img.reason ? ` (${img.reason})` : ''}</span>
+        </div>
+      )}
+      <div className="flex gap-2 items-center">
+        <button className="btn-ghost" disabled={busy || !img} onClick={() => ask('check', () => api.boardImageCheck(device.mender_id))}>Check</button>
+        <button className="btn-ghost" disabled={busy || !offered}
+          onClick={() => ask(`install ${offered}`, () => api.boardImageInstall(device.mender_id, offered))}>Install {offered || ''}</button>
+        <button className="btn-ghost" disabled={busy} onClick={load}>Refresh</button>
+        {said && <span className="text-muted">{said}</span>}
+      </div>
+    </div>
+  )
+}
+
 function Timeline({ device, onClose }) {
   const { openRun, tick } = useRuns()
   const [tl, setTl] = useState(null)
@@ -150,6 +188,8 @@ function Timeline({ device, onClose }) {
           <span className="text-muted">vpn ip: <span className="font-mono text-slate-300">{device.vpn_ip || '—'}</span></span>
           {device.com?.detail && <span className="text-muted">com: {device.com.detail}</span>}
         </div>
+
+        {device.mender_id && !(device.vehicle?.number > 0) && <BoardUpdate device={device} />}
 
         <div className="text-xs font-semibold text-slate-200 mb-1">Runs</div>
         {runsErr && <div className="text-xs text-red-400 mb-2">runs: {runsErr}</div>}

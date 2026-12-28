@@ -74,6 +74,11 @@ export const api = {
   // rollout — one deployment: Mender's side, and what each board says over com
   rollout: (depId) => call(`/deployments/${depId}/rollout`),
   abort: (depId) => call(`/deployments/${depId}/abort`, { method: 'POST' }),
+  // one board's own image door (UCM over com): the station's deployment says what, a person here says when
+  boardImage: (id) => call(`/ucm/${id}/image`),
+  boardImageCheck: (id) => call(`/ucm/${id}/image/check`, { method: 'POST' }),
+  boardImageInstall: (id, release = '') =>
+    call(`/ucm/${id}/image/install`, { method: 'POST', body: JSON.stringify({ release }) }),
   // ── Phased rollouts (P6): a NAMED, STATEFUL entity on S3 (theia-rollouts) ──
   // create persists the plan; advance/abort/get key on the NAME (state lives on
   // the server, not the client — survives a GS reload).

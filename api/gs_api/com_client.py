@@ -173,7 +173,7 @@ def ucm_error(e: Exception) -> str:
     text = short_error(e)
     code = getattr(e, "code", None)
     if callable(code) and getattr(code(), "name", "") == "UNIMPLEMENTED":
-        return "the board's runtime is older than 0.3.4 and does not know this call: deploy a newer one"
+        return "the board's runtime does not know this call (UcmView 0.3.4; its image door: theia ea17965d): update its Theia"
     return text
 
 
@@ -214,6 +214,29 @@ def campaign(target: str, timeout: float = 10.0) -> dict:
     return {"valid": c.valid, "name": c.name, "try": c.try_nr, "reason": c.reason, "opened_at": c.opened_at, "ends_at": c.ends_at,
             "state": CAMPAIGN_STATE[c.state] if c.state < len(CAMPAIGN_STATE) else str(c.state),
             "boards": [_board(b) for b in c.boards]}
+
+
+IMAGE_STEP = ("unknown", "checking", "up_to_date", "offered", "downloading", "installing", "done", "failed", "no_server")
+
+
+def image(target: str, timeout: float = 10.0) -> dict:
+    """The board's own image, as its UCM reads it: what it runs, what the server offers it, and the step it is at."""
+    _ensure_stubs()
+    r = _ucm(target, lambda s, t: s.GetImage(_pb.UcmImageCall(), timeout=t), timeout)
+    return {"valid": r.valid, "runs": r.runs, "offered": r.offered, "reason": r.reason, "checked_at": r.checked_at, "at": r.at,
+            "step": IMAGE_STEP[r.step] if r.step < len(IMAGE_STEP) else str(r.step)}
+
+
+def image_check(target: str, timeout: float = 10.0) -> dict:
+    """UCM asks the board to ask the update server what it offers."""
+    _ensure_stubs()
+    return _answer(_ucm(target, lambda s, t: s.Check(_pb.UcmCheckCall(), timeout=t), timeout))
+
+
+def image_install(target: str, release: str, timeout: float = 10.0) -> dict:
+    """UCM lets in the release on offer: only that one, only while the car is parked, never during another step."""
+    _ensure_stubs()
+    return _answer(_ucm(target, lambda s, t: s.Install(_pb.UcmInstallCall(release=release), timeout=t), timeout))
 
 
 def board_progress(target: str, board: str = "", timeout: float = 8.0) -> dict:
