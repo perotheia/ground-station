@@ -50,6 +50,11 @@ services:
       traefik.http.routers.gs-s3-depot.service: "gs-s3"
       traefik.http.routers.gs-s3-depot.observability.accesslogs: "false"
       traefik.http.routers.gs-s3.service: "gs-s3"
+      # Compose makes a container anew for a label, not for other text in gs-s3-conf below: so the store takes the depot's
+      # key when it is first set. For ANOTHER key later: `up -d --force-recreate gs-s3 gs-depot`.
+      perotheia.depot: "${S3_DEPOT_SECRET_KEY:+on}"
+    environment:
+      GOMEMLIMIT: "400MiB"      # it cleans up its memory from there on. Without it a map of 700 MB, stored, made it 670 MB large
     configs:
       - source: gs-s3-conf
         target: /etc/seaweedfs/s3.json
@@ -168,6 +173,7 @@ services:
     mem_limit: 160m           # it needs 60 MB or so: a fault in it is not to take the station's memory
     labels:
       traefik.enable: "true"
+      traefik.docker.network: "${MENDER_NETWORK:-fleet-mender_default}"     # it is on two: the gateway reaches it on its own
       traefik.http.routers.gs-depot.rule: "PathPrefix(`/depot/`)"
       traefik.http.routers.gs-depot.entrypoints: "websecure"
       traefik.http.routers.gs-depot.tls: "true"

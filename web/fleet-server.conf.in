@@ -63,6 +63,11 @@ server {
         return 503 '{"detail": "the signer (gs-vault) does not answer, so nobody can be let in; look at the ground station"}';
     }
 
+    location @upload_broke {
+        default_type application/json;
+        return 503 '{"detail": "the API of the ground station (gs-api) broke the upload off, or does not answer: its log says why, and look at the room on its disk"}';
+    }
+
     # The signer's word on the caller. Never reachable from outside; the two headers are set here.
     location = /_who {
         internal;
@@ -135,6 +140,11 @@ server {
     # The body goes on to the API as it comes: kept here first, it would lie on the station's disk once more.
     location = /api/assets {
         include /etc/nginx/gs-ask-the-signer.conf;
+        # The API may refuse an upload before it has read it (no room on the disk): then its answer can be lost behind the
+        # broken connection, and that is not to be told as the signer's silence.
+        error_page 403 495 496 =403 @refused;
+        error_page 500 =503 @signer_down;
+        error_page 502 504 =503 @upload_broke;
         client_max_body_size 4g;
         proxy_request_buffering off;
         proxy_http_version 1.1;

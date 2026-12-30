@@ -511,6 +511,25 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
         r"^    location.*?^    \}", "", block, flags=re.M | re.S).replace("root /usr/share/nginx/html;", ""), re.M)
 
 
+@pytest.mark.parametrize("on", [False, True])
+def test_the_compose_file_with_the_depot_and_without(tmp_path, on):
+    """As compose reads it: a station whose .env has nothing of the depot starts, without gs-depot and without the checkout
+    that it is built from; and in both cases the store's configuration is JSON."""
+    if not shutil.which("docker") or _docker("compose", "version", check=False).returncode:
+        pytest.skip("NOT RUN: docker compose is not here")
+    needed = {v: "x" for v in re.findall(r"\$\{([A-Z0-9_]+):\?", (REPO / "docker-compose.yml").read_text())} | {"DEPOT_DIR": str(tmp_path / "none")}
+    if on:
+        needed |= {"COMPOSE_PROFILES": "depot", "S3_DEPOT_SECRET_KEY": "its-own"}
+    (tmp_path / "env").write_text("".join(f"{k}={v}\n" for k, v in needed.items()))
+    r = subprocess.run(["docker", "compose", "--env-file", str(tmp_path / "env"), "-f", str(REPO / "docker-compose.yml"), "config", "--format", "json"],
+                       capture_output=True, text=True, env={"PATH": os.environ["PATH"], "HOME": str(tmp_path)})
+    assert r.returncode == 0, r.stderr
+    said = json.loads(r.stdout)
+    assert ("gs-depot" in said["services"]) is on
+    who = {i["name"]: i for i in json.loads(said["configs"]["gs-s3-conf"]["content"])["identities"]}
+    assert who["depot"]["actions"] == (["Read:theia-depot", "List:theia-depot"] if on else [])
+
+
 def test_the_depots_uploads_pass_the_door_with_a_large_body_and_only_with_a_certificate(door):
     """The real nginx: a body that /api/ does not take reaches the API at /api/assets, for an operator, and for nobody else."""
     body = b"x" * (3 << 20)
@@ -776,6 +795,7 @@ def test_the_depots_service_holds_little_and_a_station_without_its_key_starts_as
     assert not [v for v in re.findall(r"\$\{([^}]*)\}", json.dumps(s)) if ":?" in v], "a variable that a station without the depot would have to set"
     identities = text[text.index('{"identities"'):]
     assert '"actions": [${S3_DEPOT_SECRET_KEY:+"Read:theia-depot", "List:theia-depot"}]' in identities
+    assert yaml.safe_load(text)["services"]["gs-s3"]["labels"]["perotheia.depot"] == "${S3_DEPOT_SECRET_KEY:+on}"    # else the store never takes the key
     # nothing of the gateway's log joins a car's address with what it loads
     labels = yaml.safe_load(text)["services"]["gs-s3"]["labels"] | s["labels"]
     for router, prefix in (("gs-depot", "/depot/"), ("gs-s3-depot", "/theia-depot/")):
