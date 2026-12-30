@@ -401,6 +401,7 @@ that was checked:
 cd ~/fleet/ground-station && cp -p .env ../secrets/env.before-$V && git rev-parse HEAD > ../before-$V
 [ ! -e docker-compose.images.yml ] || cp docker-compose.images.yml ../images.before-$V
 git fetch --tags && git checkout -f v$V && cp <the checked file> docker-compose.images.yml
+grep -q ^COMPOSE_FILE= .env || sed -i '1i COMPOSE_FILE=' .env             # an older station has no such line
 sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml/' .env
 docker compose pull gs-api gs-vault gs-web gs-depot && docker compose up -d       # pull first: nothing stops while it loads
 ```
