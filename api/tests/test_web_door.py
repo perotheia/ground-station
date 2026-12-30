@@ -41,6 +41,12 @@ DOOR_KEY = "the-doors-own-key"
 STUB_CONF = """
 server {
     listen 8080;
+    client_max_body_size 0;
+    # an API that reads what it is sent to the end, and then answers
+    location / { proxy_pass http://127.0.0.1:8081; proxy_pass_request_body off; proxy_set_header Content-Length ""; }
+}
+server {
+    listen 127.0.0.1:8081;
     location / { default_type application/json; return 200 '{"key": "$http_x_gs_key", "uri": "$request_uri", "door": "$http_x_gs_door", "caller": "$http_x_gs_caller", "fleet": "$http_x_gs_fleet", "role": "$http_x_gs_role"}'; }
 }
 """
@@ -455,7 +461,7 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/pki/board-certificate",
+    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/assets", "= /api/pki/board-certificate",
                                "= /api/pki/update-key", "= /api/rigs", "= /vault/person-certificate", "= /vault/release-signature"]
     assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
     station = serving.pop("= /_who_station")
@@ -488,6 +494,12 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 256k;",
                  'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";', 'proxy_set_header X-Client-Cert "";'):
         assert line in released, line
+    # the depot's uploads: the door of /api/ in everything but the size of the body
+    upload = serving["= /api/assets"]
+    heads = lambda b: sorted(re.findall(r"proxy_set_header\s+(.+?);", b))  # noqa: E731
+    assert heads(upload) == heads(serving["/api/"]) and re.findall(r"client_max_body_size\s+(\S+);", upload) == ["4g"]
+    assert re.findall(r"proxy_pass\s+(\S+);", upload) == ["http://gs-api:8080/api/assets$is_args$args"]
+    assert "client_max_body_size" not in serving["/api/"] and "client_max_body_size" not in serving["/"]
     # everywhere else the no comes first, in the location, and before the signer is asked
     ask = [x.strip() for x in (WEB / "gs-ask-the-signer.conf").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
     assert ask[:2] == ["if ($ssl_client_verify != SUCCESS) { return 403; }", "auth_request     /_who;"]
@@ -497,6 +509,19 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     assert "auth_request     /_who;" in (WEB / "gs-ask-the-signer.conf").read_text()
     assert not re.search(r"^\s*(return|proxy_pass|try_files|root|alias)\b(?!.*html;)", re.sub(
         r"^    location.*?^    \}", "", block, flags=re.M | re.S).replace("root /usr/share/nginx/html;", ""), re.M)
+
+
+def test_the_depots_uploads_pass_the_door_with_a_large_body_and_only_with_a_certificate(door):
+    """The real nginx: a body that /api/ does not take reaches the API at /api/assets, for an operator, and for nobody else."""
+    body = b"x" * (3 << 20)
+    status, got = _send(door, "POST", "/api/assets", body, who=door["ours"]["operator"])
+    assert status == 200 and json.loads(got) == {**OURS, "uri": "/api/assets"}
+    status, _ = _send(door, "POST", "/api/assets/plugin/lamp/1.0.0/any/state", body, who=door["ours"]["operator"])
+    assert status == 413
+    for who in (None, door["ours"]["rig"], door["ours"]["station"]):
+        _refused(*_send(door, "POST", "/api/assets", b"x", who=who))
+    status, got = _send(door, "GET", "/api/assets?kind=map", who=door["ours"]["operator"])
+    assert status == 200 and json.loads(got)["uri"] == "/api/assets?kind=map"
 
 
 # ── the one open place: a person's request for their own certificate (step 2, lines 7 to 9) ────────────────
@@ -713,7 +738,7 @@ def test_the_hosts_door_is_loopback_written_out_and_the_peoples_door_is_tls():
 
 def test_the_station_comes_back_after_a_reboot():
     services = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
-    assert sorted(services) == ["colony-api", "gs-api", "gs-s3", "gs-vault", "gs-web"]
+    assert sorted(services) == ["colony-api", "gs-api", "gs-depot", "gs-s3", "gs-vault", "gs-web"]
     assert {n: s.get("restart") for n, s in services.items()} == dict.fromkeys(services, "unless-stopped")
 
 
@@ -733,10 +758,30 @@ def test_only_the_signer_has_the_vault_and_it_has_no_door_to_the_host():
     assert not any(k in services["gs-vault"].get("environment", {})
                    for k in ("MENDER_TOKEN", "COLONY_API_KEY", "S3_SECRET_KEY", "GS_API_KEY"))
     assert "GS_API_KEY" not in services["colony-api"].get("environment", {})
-    # a network of the signer's own: only gs-api and the page are on it, and it has no way out
+    # a network of the signer's own: only gs-api, the page and gs-depot are on it, and it has no way out
     doc = yaml.safe_load((REPO / "docker-compose.yml").read_text())
     assert services["gs-vault"]["networks"] == ["vault"] and doc["networks"]["vault"] == {"internal": True}
-    assert sorted(n for n, s in services.items() if "vault" in (s.get("networks") or [])) == ["gs-api", "gs-vault", "gs-web"]
+    assert sorted(n for n, s in services.items() if "vault" in (s.get("networks") or [])) == ["gs-api", "gs-depot", "gs-vault", "gs-web"]
+
+
+def test_the_depots_service_holds_little_and_a_station_without_its_key_starts_as_before():
+    """gs-depot is what cars reach. It has no secret but its own key to the store, which reads one bucket; without that key
+    in .env the service is not a part of the station, and the store's third identity may do nothing."""
+    text = (REPO / "docker-compose.yml").read_text()
+    s = yaml.safe_load(text)["services"]["gs-depot"]
+    assert s["build"]["context"] == "${DEPOT_DIR:-../theia-depot}"           # its own repository, as colony's
+    assert s["profiles"] == ["depot"] and s["read_only"] is True and s["cap_drop"] == ["ALL"] and "volumes" not in s and "ports" not in s
+    assert s["environment"]["S3_SECRET_KEY"] == "${S3_DEPOT_SECRET_KEY:-}"
+    assert not re.search(r"\$\{(S3_SECRET_KEY|MENDER_TOKEN|GS_API_KEY|COLONY_API_KEY)", json.dumps(s))
+    assert not [v for v in re.findall(r"\$\{([^}]*)\}", json.dumps(s)) if ":?" in v], "a variable that a station without the depot would have to set"
+    identities = text[text.index('{"identities"'):]
+    assert '"actions": [${S3_DEPOT_SECRET_KEY:+"Read:theia-depot", "List:theia-depot"}]' in identities
+    # nothing of the gateway's log joins a car's address with what it loads
+    labels = yaml.safe_load(text)["services"]["gs-s3"]["labels"] | s["labels"]
+    for router, prefix in (("gs-depot", "/depot/"), ("gs-s3-depot", "/theia-depot/")):
+        at = f"traefik.http.routers.{router}."
+        assert labels[at + "rule"] == f"PathPrefix(`{prefix}`)" and labels[at + "observability.accesslogs"] == "false"
+        assert int(labels[at + "priority"]) > int(labels["traefik.http.routers.gs-s3.priority"])
 
 
 def test_the_host_door_refuses_without_the_key(tmp_path, monkeypatch):

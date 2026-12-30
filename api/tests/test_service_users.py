@@ -23,17 +23,19 @@ SERVICES = yaml.safe_load((REPO / "docker-compose.yml").read_text())["services"]
 VAULT_UID, API_UID, COLONY_UID = 10501, 10502, 10503
 
 
-def test_each_of_the_three_services_has_a_user_of_its_own_and_none_is_root():
+def test_each_of_our_services_has_a_user_of_its_own_and_none_is_root():
     users = {n: s.get("user") for n, s in SERVICES.items()}
     assert users == {"gs-s3": None, "gs-web": None,
                      "gs-vault": "${GS_VAULT_UID:-10501}:${GS_VAULT_UID:-10501}",
                      "gs-api": "${GS_API_UID:-10502}:${GS_API_UID:-10502}",
-                     "colony-api": "${COLONY_API_UID:-10503}:${COLONY_API_UID:-10503}"}
+                     "colony-api": "${COLONY_API_UID:-10503}:${COLONY_API_UID:-10503}",
+                     "gs-depot": "${GS_DEPOT_UID:-10504}:${GS_DEPOT_UID:-10504}"}
     numbers = [re.search(r":-(\d+)\}", u).group(1) for u in users.values() if u]
-    assert len(set(numbers)) == 3 and "0" not in numbers
+    assert len(set(numbers)) == 4 and "0" not in numbers
     # the image is built for the same number that the service runs as
     assert SERVICES["gs-api"]["build"]["args"] == {"GS_API_UID": "${GS_API_UID:-10502}"}
     assert SERVICES["colony-api"]["build"]["args"] == {"COLONY_API_UID": "${COLONY_API_UID:-10503}"}
+    assert SERVICES["gs-depot"]["build"]["args"] == {"GS_DEPOT_UID": "${GS_DEPOT_UID:-10504}"}
     assert SERVICES["gs-vault"]["build"]["args"] == {"VAULT_UID": "${GS_VAULT_UID:-10501}"}
 
 

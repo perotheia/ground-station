@@ -20,7 +20,7 @@ services:
   # that `theia release --runtime/--app` writes + colony's factory provision reads.
   #   bucket theia-runtime/<ver>/{theia-runtime,theia-services}_<arch>.deb + index.json
   #   bucket theia-apps/<fleet>/<app>/<ver>/{<fc>_<arch>.deb, manifest.json, index.json}
-  # The GS's own S3 (runtime / swp / roles / distributions / rollouts planes): SeaweedFS, the same server and
+  # The GS's own S3 (runtime / swp / roles / distributions / rollouts planes, and the depot): SeaweedFS, the same server and
   # version Mender v4.1.5 ships for itself, pinned by digest. A SEPARATE instance with its own credentials (not
   # Mender's): the two planes share nothing but the image. theia-runtime is anonymously READABLE (rigs pull the
   # runtime over plain HTTP at provision); everything else needs the key. Replaces minio/minio (image withdrawn).
@@ -41,6 +41,15 @@ services:
       traefik.http.routers.gs-s3.tls: "true"
       traefik.http.routers.gs-s3.priority: "99998"
       traefik.http.services.gs-s3.loadbalancer.server.port: "9000"
+      # The depot's bucket by a router of its own, for one thing: no line of the gateway's access log says which
+      # address loaded which plugin or map, nor holds the signed link that it was loaded with.
+      traefik.http.routers.gs-s3-depot.rule: "PathPrefix(`/theia-depot/`)"
+      traefik.http.routers.gs-s3-depot.entrypoints: "websecure"
+      traefik.http.routers.gs-s3-depot.tls: "true"
+      traefik.http.routers.gs-s3-depot.priority: "99999"
+      traefik.http.routers.gs-s3-depot.service: "gs-s3"
+      traefik.http.routers.gs-s3-depot.observability.accesslogs: "false"
+      traefik.http.routers.gs-s3.service: "gs-s3"
     configs:
       - source: gs-s3-conf
         target: /etc/seaweedfs/s3.json
@@ -133,9 +142,51 @@ services:
       # names of this station's servers, which no unit and no person may carry (gs_vault/certs.py)
       MENDER_SERVER: "${MENDER_SERVER:-https://docker.mender.io}"
       GS_RESERVED_NAMES: "${GS_RESERVED_NAMES:-}"
-    # The signer is on a network of its own, with gs-api and the page only. The update server's containers
+    # The signer is on a network of its own, with gs-api, the page and gs-depot only. The update server's containers
     # share the other network; none of them reaches the signer.
     networks:
+      - vault
+
+  # gs-depot: what a car asks for plugins and maps, behind the gateway at /depot/ (its docs/depot.md). It checks the car's
+  # own token of the update server with deviceauth, asks the register at gs-vault (GET /v1/units) for its fleet and state,
+  # and answers with what that fleet offers it, and with links to load it. It holds no key of a fleet and no token, and its
+  # key to the store reads one bucket (gs-s3-conf below).
+  # Its source is a repository of its own, theia-depot: DEPOT_DIR in .env is its checkout (default ../theia-depot).
+  # Started when .env says COMPOSE_PROFILES=depot and has its key pair; a station without them goes on as before.
+  gs-depot:
+    profiles: ["depot"]
+    build:
+      context: "${DEPOT_DIR:-../theia-depot}"
+      args:
+        GS_DEPOT_UID: "${GS_DEPOT_UID:-10504}"
+    container_name: gs-depot
+    restart: unless-stopped   # the station comes back after a reboot of its host
+    user: "${GS_DEPOT_UID:-10504}:${GS_DEPOT_UID:-10504}"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 160m           # it needs 60 MB or so: a fault in it is not to take the station's memory
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.gs-depot.rule: "PathPrefix(`/depot/`)"
+      traefik.http.routers.gs-depot.entrypoints: "websecure"
+      traefik.http.routers.gs-depot.tls: "true"
+      traefik.http.routers.gs-depot.priority: "99999"
+      traefik.http.routers.gs-depot.service: "gs-depot"
+      traefik.http.routers.gs-depot.observability.accesslogs: "false"      # as gs-s3-depot above, for the same reason
+      traefik.http.services.gs-depot.loadbalancer.server.port: "8080"
+    environment:
+      DEVICEAUTH_URL: "http://deviceauth:8080"      # Mender's, on its network: the address its gateway asks as well
+      GS_VAULT_URL: "http://gs-vault:8080"
+      S3_ENDPOINT: "${S3_ENDPOINT:-http://gs-s3:9000}"
+      S3_ACCESS_KEY: "${S3_DEPOT_ACCESS_KEY:-theia-depot}"
+      S3_SECRET_KEY: "${S3_DEPOT_SECRET_KEY:-}"     # none: it does not start, and says so
+      GS_DEPOT_PUBLIC: "https://${MENDER_RIG_HOST:-docker.mender.io}"      # the gateway's name as the cars have it
+    depends_on:
+      - gs-s3
+      - gs-vault
+    networks:
+      - mender
       - vault
 
   # colony-api — the BASE deployment authority, dockerized + Mender-API-shaped.
@@ -224,7 +275,7 @@ networks:
   mender:
     external: true
     name: "${MENDER_NETWORK:-fleet-mender_default}"
-  # the signer's own: gs-vault, gs-api and gs-web, and no way out of it
+  # the signer's own: gs-vault, gs-api, gs-web and gs-depot (which reads the register there), and no way out of it
   vault:
     internal: true
 
@@ -234,5 +285,7 @@ configs:
       {"identities": [
         {"name": "anonymous", "actions": ["Read:${S3_RUNTIME_BUCKET:-theia-runtime}", "List:${S3_RUNTIME_BUCKET:-theia-runtime}"]},
         {"name": "gs", "credentials": [{"accessKey": "${S3_ACCESS_KEY:?}", "secretKey": "${S3_SECRET_KEY:?}"}],
-         "actions": ["Admin", "Read", "Write", "List", "Tagging"]}
+         "actions": ["Admin", "Read", "Write", "List", "Tagging"]},
+        {"name": "depot", "credentials": [{"accessKey": "${S3_DEPOT_ACCESS_KEY:-theia-depot}", "secretKey": "${S3_DEPOT_SECRET_KEY:-}"}],
+         "actions": [${S3_DEPOT_SECRET_KEY:+"Read:theia-depot", "List:theia-depot"}]}
       ]}

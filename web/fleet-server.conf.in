@@ -66,6 +66,7 @@ server {
     # The signer's word on the caller. Never reachable from outside; the two headers are set here.
     location = /_who {
         internal;
+        client_max_body_size 0;     # the place that asks has its own limit; here the size of a map would be refused (413)
         proxy_pass http://gs-vault:8080/v1/check?roles=operator;
         proxy_pass_request_body off;
         proxy_set_header Content-Length "";
@@ -127,6 +128,25 @@ server {
         proxy_set_header X-GS-Caller $gs_caller;
         proxy_set_header X-GS-Role $gs_role;
         proxy_read_timeout 900s;   # /api/deployments/base waits for the play (a provision takes minutes; 60 s gave a 504)
+        proxy_send_timeout 900s;
+    }
+
+    # THE DEPOT'S UPLOADS (/api/assets): the same door as /api/ for one path, with room for a map of a country.
+    # The body goes on to the API as it comes: kept here first, it would lie on the station's disk once more.
+    location = /api/assets {
+        include /etc/nginx/gs-ask-the-signer.conf;
+        client_max_body_size 4g;
+        proxy_request_buffering off;
+        proxy_http_version 1.1;
+        proxy_pass http://gs-api:8080/api/assets$is_args$args;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-GS-Key "${GS_API_KEY}";
+        proxy_set_header X-GS-Door "page";
+        proxy_set_header X-GS-Fleet $gs_fleet;
+        proxy_set_header X-GS-Caller $gs_caller;
+        proxy_set_header X-GS-Role $gs_role;
+        proxy_read_timeout 900s;   # it is looked at and laid into the store before the answer
         proxy_send_timeout 900s;
     }
 
