@@ -8,7 +8,9 @@ from __future__ import annotations
 import base64
 import binascii
 import contextlib
+import json
 import logging
+import re
 from urllib.parse import unquote
 
 from fastapi import FastAPI, Header, Request
@@ -151,6 +153,28 @@ def release_signature(req: ReleaseRequest, x_gs_fleet: str = Header(default=""))
     except (binascii.Error, ValueError):
         raise Refused("header, version: not base64", 422) from None
     return signer.release_signature(_fleet(x_gs_fleet), req.text.encode(), req.signature, manifest, header, version)
+
+
+MAX_DEED = 8192                                              # it is ONE header of the request, and so long at most
+
+
+@app.post("/v1/asset-deed")
+def asset_deed(x_gs_fleet: str = Header(default=""), x_gs_deed: str = Header(default="")) -> Response:
+    """For the page, before it lets a deed at the depot through (nginx auth_request, so before one byte of the upload is
+    read): who signed it, if they may do it (signer.asset_deed). The deed is a header: base64 of {"text", "signature"}, as in
+    the other requests of a listed key. Answers as /v1/check does, and says why not in a header that the page shows."""
+    try:
+        try:
+            said = json.loads(base64.b64decode(x_gs_deed, validate=True)) if 0 < len(x_gs_deed) <= MAX_DEED else None
+        except (binascii.Error, ValueError):
+            said = None
+        if not isinstance(said, dict) or not isinstance(said.get("text"), str) or not isinstance(said.get("signature"), str):
+            raise Refused("X-GS-Deed: base64 of {text, signature}", 422)
+        who = signer.asset_deed(_fleet(x_gs_fleet), said["text"].encode(), said["signature"])
+    except Refused as e:
+        return JSONResponse(status_code=503 if e.status == 503 else 403, content={"detail": e.reason},
+                            headers={"X-GS-Why": re.sub(r"[^ !#-\[\]-~]", "'", e.reason)[:300]})     # it is put into JSON as it is
+    return Response(status_code=204, headers={"X-GS-Fleet": who["fleet"], "X-GS-Caller": who["name"], "X-GS-Role": who["role"]})
 
 
 class ArtifactCheckRequest(BaseModel):

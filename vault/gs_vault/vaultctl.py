@@ -191,7 +191,8 @@ def main(argv: list[str] | None = None) -> int:
             p = signer.tool_add(a.fleet, a.name, sys.stdin.read(), a.names)
             print(f"the build tool {p['name']!r} may sign releases of the development fleet {a.fleet!r} named "
                   f"{' or '.join(p['names'])}, with the key {p['keys'][0]['fingerprint']}. Whoever holds that key's "
-                  "machine can have such a release signed here (Security-Model U2); tool-remove ends it.")
+                  "machine can have such a release signed here (Security-Model U2), and plugins and maps of these names stored "
+                  "in this fleet's depot, on trial for its units; tool-remove ends it.")
         elif a.cmd == "tool-names":
             p = signer.tool_names(a.fleet, a.name, a.names)
             print(f"the build tool {p['name']!r} may sign updates named {' or '.join(p['names'])}, and no other.")

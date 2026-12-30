@@ -20,7 +20,8 @@ def http(vault):
 
 def test_the_routes_are_these_and_no_deed_of_the_host_is_among_them(http):
     routes = sorted((r.path, sorted(r.methods - {"HEAD"})) for r in app.routes)
-    assert routes == [("/healthz", ["GET"]), ("/v1/artifact-check", ["POST"]), ("/v1/board-certificate", ["POST"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
+    assert routes == [("/healthz", ["GET"]), ("/v1/artifact-check", ["POST"]), ("/v1/asset-deed", ["POST"]),
+                      ("/v1/board-certificate", ["POST"]), ("/v1/ca", ["GET"]), ("/v1/check", ["GET"]), ("/v1/fleets", ["GET"]),
                       ("/v1/issued", ["GET"]), ("/v1/person-certificate", ["POST"]), ("/v1/provision-run", ["POST"]),
                       ("/v1/release-key", ["GET"]), ("/v1/release-signature", ["POST"]), ("/v1/renew", ["POST"]),
                       ("/v1/unit-followed", ["POST"]), ("/v1/units", ["GET"]), ("/v1/update-key", ["POST"])]

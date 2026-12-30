@@ -362,6 +362,69 @@ def release_signature(fleet: str, text: bytes, signature: str, manifest: bytes, 
     return {**public, "artifact": artifact, "manifest_sha256": want, "signature": sig.decode().strip()}
 
 
+# ---- an asset of the depot, stored or offered ------------------------------------------------------------
+#
+# Who holds the role release may, with their listed key and no certificate, also have what they signed stored in the
+# fleet's depot and say who is offered it (the ground station's /asset-deed/*). The signer checks the request and answers WHO;
+# it signs nothing and stores nothing. That the request is the one for what is then done (the files' checksums, the units, the
+# version, the source) the API checks, which has the files (api/gs_api/routers/assetdeeds.py).
+#
+#   {"purpose": "asset-deed", "fleet", "time", "nonce", "name",
+#    "deed": "store" | "state", "place": "KIND/NAME/VERSION/MACHINE", "artifact": the signed file's name,
+#    "state", "units": [..],
+#    and to store: "about_sha256", "signed": {"size", "sha256"}, "blob": {"size", "sha256"} or null, "older": bool}
+DEED_PURPOSE = "asset-deed"
+DEEDS = {  # what each deed may end in: for a person, and for a build tool
+    "store": (("stored", "trial", "released"), ("stored", "trial")),
+    "state": (("trial", "released", "withdrawn"), ("trial",))}
+DEED_FIELDS = {"purpose", "fleet", "time", "nonce", "name", "deed", "place", "artifact", "state", "units"}
+STORE_FIELDS = {"about_sha256", "signed", "blob", "older"}
+DEED_UNITS = 64
+_PLACE = re.compile(r"[a-z0-9]+/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/[A-Za-z0-9_]+")
+
+
+def asset_deed(fleet: str, text: bytes, signature: str) -> dict:
+    """Who asks for this deed at the depot, if they may do it. A build tool: in a development fleet, for the names listed
+    with it, never further than a trial for units that are named, and never an older version. To take an asset out of the cars
+    or to delete one is an operator's deed, with their certificate."""
+    what, who = "a deed at the depot", "unknown"
+    try:
+        person, key, f = _proved_by_a_listed_key(fleet, DEED_PURPOSE, text, signature)
+        tool = people.is_tool(person)
+        who = ("tool " if tool else "") + person["name"]
+        if "release" not in person["roles"]:
+            raise Refused(f"the role release is not listed for {who!r}")
+        if tool and fleet_kind(fleet) != "development":
+            raise Refused(f"a build tool brings assets only to a development fleet; {fleet!r} is "
+                          f"{fleet_kind(fleet) or 'of no kind (production rules)'}")
+        deed, state, units, artifact, place = (f.get(k) for k in ("deed", "state", "units", "artifact", "place"))
+        if deed not in DEEDS or set(f) != DEED_FIELDS | (STORE_FIELDS if deed == "store" else set()):
+            raise Refused("deed: store or state, with exactly the fields that it has", 422)
+        if not isinstance(artifact, str) or not _ARTIFACT_NAME.fullmatch(artifact) or not isinstance(place, str) \
+                or not _PLACE.fullmatch(place):
+            raise Refused("place, artifact: which asset, and its signed file's name", 422)
+        if state not in DEEDS[deed][1 if tool else 0]:
+            raise Refused(f"{'a build tool' if tool else 'the role release'} may {'store an asset as' if deed == 'store' else 'set an asset to'} "
+                          f"{' or '.join(DEEDS[deed][1 if tool else 0])}, not {str(state)[:20]!r}")
+        if not isinstance(units, list) or len(units) > DEED_UNITS or not all(store.good_unit_name(u) for u in units) \
+                or bool(units) != (state == "trial"):
+            raise Refused(f"units: for a trial the units by name, at most {DEED_UNITS}, and for nothing else", 422)
+        if not isinstance(f.get("older", False), bool) or (tool and f.get("older")):
+            raise Refused("older: true or false, and a build tool brings no older version")
+        if not people.may_sign(person, artifact):
+            raise Refused(f"the build tool {person['name']!r} may bring only what it may sign (vaultctl tool-names); "
+                          f"{artifact!r} is not that")
+    except Refused as e:
+        try:
+            store.log(fleet, what, who, False, e.reason)
+        except Refused:
+            pass
+        raise
+    store.log(fleet, what, f"release {who}", True, deed=deed, asset=place, state=state, ssh_key=key,
+              **({"signed_sha256": str((f["signed"] or {}).get("sha256"))[:64]} if deed == "store" and isinstance(f["signed"], dict) else {}))
+    return {"fleet": fleet, "name": person["name"], "role": "tool" if tool else "release"}
+
+
 MAX_SIGNATURE = 4096                            # manifest.sig: base64 of an RSA-4096 or ECDSA signature
 
 
