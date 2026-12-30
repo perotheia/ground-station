@@ -10,4 +10,4 @@ services:
   gs-vault: {build: !reset null, image: "ghcr.io/perotheia/gs-vault:0.4.0@sha256:875c6f8ff193e9daf314701e139d4d36d034beeeb0f0476a4a7fb65db850719d"}
   gs-web: {build: !reset null, image: "ghcr.io/perotheia/gs-web:0.4.0@sha256:011c30821ba0e75822a8244d7d7c8cffd024aa1bc6d7051014adf2c39db7862b"}
   gs-depot: {build: !reset null, image: "ghcr.io/perotheia/gs-depot:0.1.0@sha256:bf787c86024f838d1d62c19170ba8f57b528dc6ca85076777d010ca4d7f5446f"}
-  colony-api: {build: !reset null, image: "ghcr.io/perotheia/colony-api:0.4.0@sha256:4991b369a5ed07afa660b75f49b1ae3ea4d033c87dfa6ce335e9216203be84d8"}
+  colony-api: {build: !reset null, image: "ghcr.io/perotheia/colony-api:0.4.1@sha256:4e9a5303a79d8d78e6e83a3ef438d3042c22ec6c888a28694ee565a5f8696cbb"}
