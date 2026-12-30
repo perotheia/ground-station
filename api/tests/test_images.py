@@ -14,7 +14,7 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[2]
 WORKFLOWS = sorted((REPO / ".github" / "workflows").glob("*.yml"))
-OURS = ["gs-api", "gs-depot", "gs-vault", "gs-web"]
+OURS = ["colony-api", "gs-api", "gs-depot", "gs-vault", "gs-web"]
 
 
 def _config(tmp_path, repo: Path) -> subprocess.CompletedProcess:
@@ -47,7 +47,7 @@ def test_with_the_released_images_a_station_builds_none_of_ours(tmp_path, repo):
     assert r.returncode == 0, r.stderr
     services = json.loads(r.stdout)["services"]
     assert {s: services[s]["image"] for s in OURS} == refs and not [s for s in OURS if services[s].get("build")]
-    assert services["colony-api"]["build"]                      # colony's own, built from its checkout
+    assert any(v["target"] == "/colony" for v in services["colony-api"]["volumes"])     # the plays, from the checkout of colony
 
 
 def test_what_is_not_released_is_said(tmp_path, repo):
@@ -66,7 +66,7 @@ def test_an_image_is_named_by_its_digest_or_not_at_all(repo, pair):
 
 
 def test_the_tracked_file_names_every_image_by_a_digest_or_says_that_there_is_none():
-    said = dict(re.findall(r'(?m)^  (gs-[a-z]+): \{build: !reset null, image: "(.*)"\}$', (REPO / "docker-compose.images.yml").read_text()))
+    said = dict(re.findall(r'(?m)^  (gs-[a-z]+|colony-api): \{build: !reset null, image: "(.*)"\}$', (REPO / "docker-compose.images.yml").read_text()))
     assert sorted(said) == OURS
     for service, image in said.items():
         assert image.startswith("${NOT_YET:?") or re.fullmatch(rf"ghcr\.io/perotheia/{service}:[0-9.]+@sha256:[0-9a-f]{{64}}", image), image

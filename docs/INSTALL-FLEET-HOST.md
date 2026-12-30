@@ -382,8 +382,9 @@ COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml        # run what dock
 ```
 `docker-compose.images.yml` names each image by its DIGEST, the checksum of its bytes: the version beside it is for people, and
 could be moved. A release of this repository has that file with its own three images (`gs-api`, `gs-vault`, `gs-web`) and with
-the `gs-depot` that was named here at the tag. `colony-api` is colony's and is built in both cases. The compose file, `fleet/` and
-the documents come from the checkout still, so the two go together: the tag, and the file of its release. (With a
+the `gs-depot` and `colony-api` that were named here at the tag. The compose file, `fleet/` and
+the documents come from the checkout still, so the two go together: the tag, and the file of its release. So do colony's plays,
+which `colony-api` runs from the checkout of colony: that is put at the tag that its image names. (With a
 `GS_..._UID` of your own, build: the released images are made for the usual numbers.)
 
 **To take a version** (`V`), with its attestation checked first, on any machine that has GitHub's `gh` (2.49 or newer) logged in; the
@@ -393,7 +394,7 @@ V=1.0.0; curl -fsSLO https://github.com/perotheia/ground-station/releases/downlo
 grep -oE 'ghcr\.io/perotheia/gs-(api|vault|web):[^"]+' docker-compose.images.yml | while read -r image; do
   gh attestation verify "oci://${image%%:*}@${image##*@}" --repo perotheia/ground-station \
     --signer-workflow perotheia/ground-station/.github/workflows/release.yml --source-ref "refs/tags/v$V" || echo "NOT TO BE TAKEN: $image"
-done      # and gs-depot the same way: --repo perotheia/theia-depot, its release.yml, refs/tags/v<its own version>
+done      # gs-depot (theia-depot) and colony-api (colony) the same way: --repo, its release.yml, refs/tags/v<its own version>
 ```
 It says that GitHub built these bytes, from that tag, by that workflow; not that the source is good. Then at the station, with the file
 that was checked:
@@ -403,7 +404,7 @@ cd ~/fleet/ground-station && cp -p .env ../secrets/env.before-$V && git rev-pars
 git fetch --tags && git checkout -f v$V && cp <the checked file> docker-compose.images.yml
 grep -q ^COMPOSE_FILE= .env || sed -i '1i COMPOSE_FILE=' .env             # an older station has no such line
 sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml/' .env
-docker compose pull gs-api gs-vault gs-web gs-depot && docker compose up -d       # pull first: nothing stops while it loads
+docker compose pull gs-api gs-vault gs-web gs-depot colony-api && docker compose up -d       # pull first: nothing stops while it loads
 ```
 Each service stops for some seconds. While `gs-vault` does, nobody is let in and no car is served.
 
@@ -415,7 +416,7 @@ cp -p ../secrets/env.before-$V .env && docker compose up -d
 
 **To make a release** (a person of the project): a tag `vX.Y.Z` on main; the workflow runs all tests, looks into each image
 (`tools/image-contents.py`: nothing but its packages and our own files, no key and no address), publishes and attests it,
-and makes the GitHub Release. For a new `gs-depot`, first `tools/images.py set` with the line of its release's `image.txt`, in a commit.
+and makes the GitHub Release. For a new `gs-depot` or `colony-api`, first `tools/images.py set` with the line of its release's `image.txt`, in a commit.
 
 ## Day to day
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):

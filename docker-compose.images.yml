@@ -2,11 +2,12 @@
 # THE SWITCH is one line in .env:
 #   COMPOSE_FILE=docker-compose.yml                               build from the checkout
 #   COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml     run what is written here, and build nothing of it
-# Written by tools/images.py: a release of this repository has this file with its own three images, and gs-depot's as it was
-# here at the tag. How a station takes one, checks it and goes back: docs/INSTALL-FLEET-HOST.md, "Released images".
-# colony-api is not here: it belongs to the repository colony, and is built from its checkout.
+# Written by tools/images.py: a release of this repository has this file with its own three images, and gs-depot's and colony-api's
+# as they were here at the tag. How a station takes one, checks it and goes back: docs/INSTALL-FLEET-HOST.md, "Released images".
+# colony-api's image has no plays: they are mounted from the checkout of colony, which is to be at the same tag.
 services:
   gs-api: {build: !reset null, image: "ghcr.io/perotheia/gs-api:0.4.0@sha256:61a5b201f15913e100f28574a25cca2314bc7ba4bc46c52b1dc437276ecd520e"}
   gs-vault: {build: !reset null, image: "ghcr.io/perotheia/gs-vault:0.4.0@sha256:875c6f8ff193e9daf314701e139d4d36d034beeeb0f0476a4a7fb65db850719d"}
   gs-web: {build: !reset null, image: "ghcr.io/perotheia/gs-web:0.4.0@sha256:011c30821ba0e75822a8244d7d7c8cffd024aa1bc6d7051014adf2c39db7862b"}
   gs-depot: {build: !reset null, image: "ghcr.io/perotheia/gs-depot:0.1.0@sha256:bf787c86024f838d1d62c19170ba8f57b528dc6ca85076777d010ca4d7f5446f"}
+  colony-api: {build: !reset null, image: "ghcr.io/perotheia/colony-api:0.4.0@sha256:4991b369a5ed07afa660b75f49b1ae3ea4d033c87dfa6ce335e9216203be84d8"}
