@@ -4,7 +4,7 @@
 # It is NOT named docker-compose.override.yml on purpose: Compose merges that name by itself, and a
 # station would then run gs-api from its checked-out source with --reload, so whoever can write the
 # checkout changes the running API (found on a fleet host, 26 December 2026). A station runs
-# docker-compose.yml alone.
+# docker-compose.yml, alone or with docker-compose.images.yml.
 #   - gs-api     : bind-mount gs_api/ + uvicorn --reload → save = backend reload.
 #   - gs-web-dev : a Vite dev server (HMR) bind-mounting web/ → save = instant UI.
 #                  Use http://<devhost>:5173 while developing; gs-web (nginx:8090)

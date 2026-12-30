@@ -1,0 +1,12 @@
+# The released images that a station runs, each by the digest of its bytes: a name can move, a digest cannot.
+# THE SWITCH is one line in .env:
+#   COMPOSE_FILE=docker-compose.yml                               build from the checkout
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml     run what is written here, and build nothing of it
+# Written by tools/images.py: a release of this repository has this file with its own three images, and gs-depot's as it was
+# here at the tag. How a station takes one, checks it and goes back: docs/INSTALL-FLEET-HOST.md, "Released images".
+# colony-api is not here: it belongs to the repository colony, and is built from its checkout.
+services:
+  gs-api: {build: !reset null, image: "${NOT_YET:?no release of gs-api is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
+  gs-vault: {build: !reset null, image: "${NOT_YET:?no release of gs-vault is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
+  gs-web: {build: !reset null, image: "${NOT_YET:?no release of gs-web is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
+  gs-depot: {build: !reset null, image: "${NOT_YET:?no release of gs-depot is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}

@@ -65,6 +65,7 @@ sudo chown 10503:10503 secrets/fleet_ssh && sudo chmod 0400 secrets/fleet_ssh
   && sudo chmod 0400 ~/.config/colony-fleet/ts_api_token; }
 (umask 077; cat > ground-station/.env <<ENV
 COMPOSE_PROJECT_NAME=fleet-gs
+COMPOSE_FILE=docker-compose.yml
 MENDER_NETWORK=fleet-mender_default
 MENDER_SERVER=https://docker.mender.io
 MENDER_GATEWAY_IP=$TS_IP
@@ -98,7 +99,7 @@ ENV
 
 # 3. the GS: everything but the page; then the fleet owner's deeds at the host (vaultctl, in the signer's
 #    container); then the page, which does not serve without a fleet's certificate.
-cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+cd ground-station && dc() { docker compose "$@"; }
 dc up -d --build gs-s3 gs-vault colony-api gs-api            # gs-api makes its buckets by itself
 dc exec gs-vault vaultctl fleet-new main --kind production   # the fleet: its CA and its release key, made in the vault
 #    THE KIND is chosen here and never changes: production (people only sign its releases) or development
@@ -281,8 +282,8 @@ key file. Run the move right after the update.
 ```sh
 cd ~/fleet && mkdir -p web-tls      # then the `sudo` lines of step 2: /security-vault, web-tls, gs-own, and the
                                     # ssh key and the VPN token given to their services' numbers
-# in ground-station/.env: take GS_PKI_PATH out; add GS_VAULT_PATH, GS_WEB_TLS_PATH, GS_OWN_PATH as in step 2
-cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; } && dc build
+# in ground-station/.env: take GS_PKI_PATH out; add COMPOSE_FILE, GS_VAULT_PATH, GS_WEB_TLS_PATH, GS_OWN_PATH as in step 2
+cd ground-station && dc() { docker compose "$@"; } && dc build
 # colony-api's journal was root's: give the volume to its user, once (nothing does this by itself at a start)
 dc run --rm --user 0 --entrypoint chown colony-api -R 10503:10503 /var/lib/colony
 dc up -d gs-s3 gs-vault colony-api gs-api
@@ -333,13 +334,14 @@ git -C ground-station rev-parse HEAD > before-depot && git -C ground-station pul
 (umask 077; openssl rand -hex 24 > secrets/s3_depot_secret
  cp -p ground-station/.env secrets/env.before-depot
  cat >> ground-station/.env <<ENV
+COMPOSE_FILE=docker-compose.yml
 COMPOSE_PROFILES=depot
 DEPOT_DIR=$HOME/fleet/theia-depot
 S3_DEPOT_ACCESS_KEY=theia-depot
 S3_DEPOT_SECRET_KEY=$(cat secrets/s3_depot_secret)
 ENV
 )
-cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+cd ground-station && dc() { docker compose "$@"; }
 dc build gs-api gs-web gs-depot                    # nothing stops while they are built
 dc up -d gs-s3 gs-api gs-web gs-depot
 ```
@@ -350,15 +352,58 @@ lines of "Checks", and `dc logs gs-api | grep buckets` shows that it made `theia
 **Another key for the depot:** a new `s3_depot_secret`, the line in `.env`, then `dc up -d --force-recreate gs-s3 gs-depot`.
 (Compose does not see by itself that the store's configuration has another text.)
 
-**The way back:** cars keep what they have, and are offered nothing new.
+**Without the depot again:** cars keep what they have, and are offered nothing new.
 ```sh
-cd ~/fleet/ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+cd ~/fleet/ground-station && dc() { docker compose "$@"; }
 dc rm -sf gs-depot                                 # only this: the depot is off, all else stays as it is
 # or all of it, to the code from before:
 cp -p ../secrets/env.before-depot .env && git checkout "$(cat ../before-depot)" && dc up -d --build gs-s3 gs-api gs-web
 ```
 The bucket stays, and nothing of the code from before looks at it. To have its room back, delete the assets first
 (`tools/asset.py`), while the depot is still there.
+
+## Released images
+
+A station builds its images from the checkout, or runs released ones; which, says one line in `.env`:
+```sh
+COMPOSE_FILE=docker-compose.yml                                  # build from the checkout (`up -d --build`)
+COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml        # run what docker-compose.images.yml names, build none of it
+```
+`docker-compose.images.yml` names each image by its DIGEST, the checksum of its bytes: the version beside it is for people, and
+could be moved. A release of this repository has that file with its own three images (`gs-api`, `gs-vault`, `gs-web`) and with
+the `gs-depot` that was named here at the tag. `colony-api` is colony's and is built in both cases. The compose file, `fleet/` and
+the documents come from the checkout still, so the two go together: the tag, and the file of its release. (With a
+`GS_..._UID` of your own, build: the released images are made for the usual numbers.)
+
+**To take a version** (`V`), with its attestation checked first, on any machine that has GitHub's `gh` (2.49 or newer) logged in; the
+station itself needs neither:
+```sh
+V=1.0.0; curl -fsSLO https://github.com/perotheia/ground-station/releases/download/v$V/docker-compose.images.yml
+grep -oE 'ghcr\.io/perotheia/gs-(api|vault|web):[^"]+' docker-compose.images.yml | while read -r image; do
+  gh attestation verify "oci://${image%%:*}@${image##*@}" --repo perotheia/ground-station \
+    --signer-workflow perotheia/ground-station/.github/workflows/release.yml --source-ref "refs/tags/v$V" || echo "NOT TO BE TAKEN: $image"
+done      # and gs-depot the same way: --repo perotheia/theia-depot, its release.yml, refs/tags/v<its own version>
+```
+It says that GitHub built these bytes, from that tag, by that workflow; not that the source is good. Then at the station, with the file
+that was checked:
+```sh
+cd ~/fleet/ground-station && cp -p .env ../secrets/env.before-$V && git rev-parse HEAD > ../before-$V
+[ ! -e docker-compose.images.yml ] || cp docker-compose.images.yml ../images.before-$V
+git fetch --tags && git checkout -f v$V && cp <the checked file> docker-compose.images.yml
+sed -i 's/^COMPOSE_FILE=.*/COMPOSE_FILE=docker-compose.yml:docker-compose.images.yml/' .env
+docker compose pull gs-api gs-vault gs-web gs-depot && docker compose up -d       # pull first: nothing stops while it loads
+```
+Each service stops for some seconds. While `gs-vault` does, nobody is let in and no car is served.
+
+**The way back** (with `up -d --build` when it was built before; the former images are on the host until somebody removes them):
+```sh
+git checkout -f "$(cat ../before-$V)" && { [ ! -e ../images.before-$V ] || cp ../images.before-$V docker-compose.images.yml; }
+cp -p ../secrets/env.before-$V .env && docker compose up -d
+```
+
+**To make a release** (a person of the project): a tag `vX.Y.Z` on main; the workflow runs all tests, looks into each image
+(`tools/image-contents.py`: nothing but its packages and our own files, no key and no address), publishes and attests it,
+and makes the GitHub Release. For a new `gs-depot`, first `tools/images.py set` with the line of its release's `image.txt`, in a commit.
 
 ## Day to day
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):
@@ -392,7 +437,7 @@ The bucket stays, and nothing of the code from before looks at it. To have its r
 
 ## Remove
 ```sh
-cd ~/fleet/ground-station && docker compose -f docker-compose.yml down -v
+cd ~/fleet/ground-station && docker compose down -v
 cd ~/fleet/mender-server && set -a && . ~/fleet/secrets/mender-server.env && set +a && \
   COMPOSE_PROJECT_NAME=fleet-mender MENDER_IMAGE_TAG=v4.1.5 docker compose down -v
 rm -rf ~/fleet        # includes the fleet CA and the signing key: rigs must be re-enrolled after this

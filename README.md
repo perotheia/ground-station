@@ -35,6 +35,7 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 | Dir | What | Origin |
 | --- | --- | --- |
 | `docker-compose.yml` | the ground station's services: `gs-s3` (SeaweedFS: the runtime / swp / roles / distributions / rollouts planes, and the depot's assets), `gs-api`, `gs-vault` (the signer), `colony-api`, `gs-web`, `gs-depot`; it joins the Mender server's network | NEW |
+| `docker-compose.images.yml` | the released images by digest, for a station that does not build its own ([how](docs/INSTALL-FLEET-HOST.md#released-images)) | NEW |
 | `api/` | `gs-api` — the FastAPI backend of the operator surface (devices, deployments, planes, rollouts, the fleet PKI signer, fleet VPN keys); see [api/README.md](api/README.md) | NEW |
 | [`theia-depot`](https://github.com/perotheia/theia-depot) (a repository of its own) | `gs-depot`, the depot's door for cars: the plugins and maps that a fleet offers them; and `tools/asset.py`, which publishes one. Here is `gs-api`'s part, `/api/assets` | NEW |
 | `web/` | `gs-web` — the operator UI (a React SPA served by nginx, which proxies `/api` to `gs-api`) | NEW |
