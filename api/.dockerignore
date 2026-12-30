@@ -1,0 +1,6 @@
+# What may go into the image, and nothing else: a key or a note that lies in this folder stays out of it.
+*
+!pyproject.toml
+!gs_api/**
+**/__pycache__
+**/*.pyc

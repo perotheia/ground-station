@@ -1,0 +1,9 @@
+# what tools/image-contents.py finds in this image that is no package's
+vault/pyproject.toml
+vault/gs_vault/
+vault/build/
+vault/gs_vault.egg-info/
+usr/local/bin/mender-artifact
+etc/systemd/user/sockets.target.wants/ssh-agent.socket
+# the update tool, a program from its own pinned image: the name of a network range in it
+known usr/local/bin/mender-artifact

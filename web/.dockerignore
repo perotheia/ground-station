@@ -1,0 +1,14 @@
+# What may go into the build, and nothing else: a key or a note that lies in this folder stays out of it.
+*
+!package.json
+!package-lock.json
+!index.html
+!vite.config.js
+!tailwind.config.js
+!postcss.config.js
+!src/**
+!nginx.conf.template
+!fleet-server.conf.in
+!gs-ask-the-signer.conf
+!gs-ask-the-signer-station.conf
+!10-door-guard.sh

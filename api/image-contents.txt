@@ -1,0 +1,10 @@
+# what tools/image-contents.py finds in this image that is no package's
+gs/api/pyproject.toml
+gs/api/gs_api/
+gs/api/build/
+gs/api/gs_api.egg-info/
+home/gsapi/
+# examples in Amazon's own descriptions of its services
+known usr/local/lib/python3.12/site-packages/botocore/data/iam/2010-05-08/examples-1.json
+known usr/local/lib/python3.12/site-packages/botocore/data/sts/2011-06-15/examples-1.json
+known usr/local/lib/python3.12/site-packages/boto3/examples/cloudfront.rst

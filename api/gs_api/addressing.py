@@ -3,7 +3,7 @@
 Order: the device's `remote_ip` tag (the fleet-tailnet address recorded at provisioning), then its `local_ip`
 tag (the address the GS enrolled it with), then NOTHING (an explicit error). Never an inventory interface
 address (`ipv4_eth0`, `ipv4_usb0`, ...): those are the board's own NICs, e.g. the AI-64 reports
-192.168.64.2 (a closed usb/eth interface) first, which the GS cannot reach. This was a repeat defect: every
+the one of a closed usb/eth interface first, which the GS cannot reach. This was a repeat defect: every
 com endpoint is built here.
 
 Works on a raw Mender inventory device ({"attributes": [{name, value, scope}]}) and on the GS flattened record

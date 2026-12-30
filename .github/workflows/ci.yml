@@ -1,0 +1,60 @@
+# Every push to main and every pull request: all tests, and the images built and looked into. Nothing is published here, and
+# nothing here may write anything. release.yml runs the same before it publishes.
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12" # as in the images
+      # the depot's form of an asset is held against its own repository, when that can be read (it cannot while it is private;
+      # the test then says NOT RUN)
+      - name: theia-depot beside this checkout
+        continue-on-error: true
+        run: git clone --quiet --depth 1 https://github.com/perotheia/theia-depot.git "$RUNNER_TEMP/theia-depot"
+        env:
+          GIT_TERMINAL_PROMPT: "0"
+      - run: pip install ./api ./vault pytest pytest-xdist httpx pyyaml
+      # the update tool comes out of its pinned image; the page's door is tried in the pinned nginx (docker is on the runner)
+      - name: the API
+        working-directory: api
+        run: python -m pytest -q -n auto -rs
+        env:
+          DEPOT_DIR: ${{ runner.temp }}/theia-depot
+      - name: the signer
+        working-directory: vault
+        run: python -m pytest -q -n auto -rs
+      - name: the page
+        run: node --test web/tests/*.test.mjs
+
+  images:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        part: [api, vault, web]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --pull -t "gs-$PART:ci" "$PART"
+        env:
+          PART: ${{ matrix.part }}
+      - name: what is in it beyond its base
+        run: python3 tools/image-contents.py "gs-$PART:ci" "$PART/image-contents.txt"
+        env:
+          PART: ${{ matrix.part }}
