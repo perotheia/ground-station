@@ -49,7 +49,10 @@ class Caller:
 # it is decided here again, because this is where the call is carried out. The two calls: a board reachable
 # from the ground station, provisioned by colony's play (POST /api/rigs); and a unit's certificate for a pack
 # that the station prepares itself (POST /api/pki/board-certificate, the security model's P6).
-PAGE_ROLES = ("operator", "station")
+PAGE_ROLES = ("operator", "station", "release", "tool")
+# `release` and `tool` come by no certificate but by a signed deed at the depot, which the signer checked for these two calls
+# and no other (web/fleet-server.conf.in, /asset-deed/*).
+DEED_CALLS = (("POST", "/api/asset-deed/store"), ("POST", "/api/asset-deed/state"))
 STATIONS_CALLS = (("POST", "/api/rigs"), ("POST", "/api/pki/board-certificate"), ("POST", "/api/pki/update-key"))
 
 
@@ -103,6 +106,8 @@ async def who(request: Request) -> None:
             raise Refused("a station's certificate opens the calls that provision a board (POST /api/rigs; for a "
                           "pack it prepares POST /api/pki/board-certificate and POST /api/pki/update-key); everything "
                           "else of the page is for a person's")
+        if (role in ("release", "tool")) != ((request.method, request.url.path.rstrip("/")) in DEED_CALLS):
+            raise Refused("a signed deed at the depot opens its own two calls, and they are opened by nothing else")
         CALLER.set(Caller(fleet, request.headers.get("x-gs-caller", ""), role))
     else:
         CALLER.set(None)

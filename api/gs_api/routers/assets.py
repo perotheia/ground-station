@@ -64,12 +64,19 @@ def assets(kind: str = "", x_gs_fleet: str = Header(default="")) -> dict:
 async def store(request: Request, x_gs_fleet: str = Header(default="")) -> JSONResponse:
     """Nothing of it is ever whole in memory: the parts lie on the station's disk while they come, and go to the store
     from there. So there must be room for it twice."""
+    return await upload(request, x_gs_fleet)
+
+
+async def upload(request: Request, named: str, deed: dict | None = None) -> JSONResponse:
+    """`deed`: what a signed deed says of this upload (assetdeeds.py); it is held against what comes."""
     try:
         size = int(request.headers["content-length"])
     except (KeyError, ValueError):
         raise _wrong("how large is it? (Content-Length)", 411) from None
     if size > MAX_BODY:
         raise _wrong(f"at most {MAX_BODY >> 30} GiB at once", 413)
+    if deed and size > deed["signed"]["size"] + (deed["blob"] or {"size": 0})["size"] + MAX_ABOUT + 4096:
+        raise _wrong("this is larger than what was signed for", 413)
     if shutil.disk_usage(tempfile.gettempdir()).free < 2 * size + SPARE:
         raise _wrong("the station's disk has no room for it", 507)
     async with request.form(max_files=2, max_fields=1, max_part_size=MAX_ABOUT) as form:
@@ -77,7 +84,7 @@ async def store(request: Request, x_gs_fleet: str = Header(default="")) -> JSONR
         if set(form) - {"about", "signed", "blob"} or not isinstance(about, str) or not hasattr(signed, "file") \
                 or not (blob is None or hasattr(blob, "file")):
             raise _wrong("a form with `about` (JSON), `signed` (a file) and, for a kind that has one, `blob` (a file)")
-        asset, new = await run_in_threadpool(_store, about, signed.file, blob.file if blob else None, x_gs_fleet)
+        asset, new = await run_in_threadpool(_store, about, signed.file, blob.file if blob else None, named, deed)
     return JSONResponse(asset, status_code=201 if new else 200)
 
 
@@ -90,7 +97,11 @@ def _count(f: BinaryIO) -> dict:
     return {"size": size, "sha256": sha.hexdigest()}
 
 
-def _store(text: str, signed: BinaryIO, blob: BinaryIO | None, named: str) -> tuple[dict, bool]:
+def _store(text: str, signed: BinaryIO, blob: BinaryIO | None, named: str, deed: dict | None = None) -> tuple[dict, bool]:
+    if deed is not None:
+        comes = {"about_sha256": hashlib.sha256(text.encode()).hexdigest(), "signed": _count(signed), "blob": _count(blob) if blob else None}
+        if odd := [k for k, v in comes.items() if deed[k] != v]:
+            raise _wrong(f"not what was signed for: {', '.join(odd)}")
     try:
         said = json.loads(text)
         older = said.pop("older", False) if isinstance(said, dict) else False       # a word to the station, not of the asset
@@ -98,6 +109,10 @@ def _store(text: str, signed: BinaryIO, blob: BinaryIO | None, named: str) -> tu
             raise Wrong("older: true or false")
         said = assetform.said(said)
         kind, artifact = assetform.KINDS[said["kind"]], assetform.KINDS[said["kind"]].artifact(said["name"], said["version"])
+        if deed is not None and (deed["place"], deed["artifact"], deed["older"]) != (assetform.place(said), artifact, older):
+            raise Wrong("not what was signed for: place, artifact or older")
+        if deed is not None and said["source"] is None:
+            raise Wrong("from which commit is it? What is brought by a signed deed says its source")
         d = depot(settings(), named)
         says, manifest = assetfile.look(signed, d.fleet, kind, artifact)
         must = kind.read(said, says)
@@ -116,10 +131,11 @@ def _store(text: str, signed: BinaryIO, blob: BinaryIO | None, named: str) -> tu
     with _one_at_a_time:
         had = d.get(*(asset[k] for k in assetform.PLACE))
         if had is not None:
-            if had["signed"] != asset["signed"] or had["blob"] != must:
+            # the manifest has the checksum of all that is in the update: the same one is the same update, though it be signed
+            # another time (a build that is run again), and what is stored stays as it is
+            if had["signed"]["manifest_sha256"] != manifest or had["blob"] != must:
                 raise _wrong("this version is stored already, with other bytes: what is stored does not change, give it a "
-                             "new version" + (" (it is the same update, signed another time)"
-                                              if had["signed"]["manifest_sha256"] == manifest else ""), 409)
+                             "new version", 409)
             if had["about"] != asset["about"]:
                 raise _wrong("this version is stored already, with other words about it: what is stored does not change", 409)
             return had, False
@@ -161,14 +177,24 @@ def _one(d: AssetStore, kind: str, name: str, version: str, machine: str) -> dic
 
 @router.post("/{kind}/{name}/{version}/{machine}/state")
 def set_state(kind: str, name: str, version: str, machine: str, req: State, x_gs_fleet: str = Header(default="")) -> dict:
-    d = depot(settings(), x_gs_fleet)
-    if req.units:
+    return put_state(depot(settings(), x_gs_fleet), [kind, name, version, machine], req)
+
+
+def units_are(fleet: str, units: list[str]) -> None:
+    if units:
         register = (fleetbind.register() or {}).get("units", {})
         # the same words for another fleet's unit as for none at all: it tells nothing
-        if odd := [u for u in req.units if (register.get(u) or {}).get("fleet") != d.fleet or register[u].get("state") != "active"]:
-            raise _wrong(f"no active unit of the fleet {d.fleet}: {', '.join(odd)[:200]}")
+        if odd := [u for u in units if (register.get(u) or {}).get("fleet") != fleet or register[u].get("state") != "active"]:
+            raise _wrong(f"no active unit of the fleet {fleet}: {', '.join(odd)[:200]}")
+
+
+def put_state(d: AssetStore, where: list[str], req: State) -> dict:
+    units_are(d.fleet, req.units)
+    c = fleetbind.CALLER.get()
     with _one_at_a_time:
-        asset = _one(d, kind, name, version, machine)
+        asset = _one(d, *where)
+        if c is not None and c.role == "tool" and asset["state"] not in ("stored", "trial"):
+            raise _wrong(f"it is {asset['state']}: a person decided that, and a build tool does not change it", 409)
         try:
             asset = assetform.with_state(asset, req.state, req.units, req.remove, _now(), _by())
         except Wrong as e:

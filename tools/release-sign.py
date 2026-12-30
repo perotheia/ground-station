@@ -83,8 +83,8 @@ def fleet_name() -> str:
     return fleet
 
 
-def ssh_sign(text: str) -> str:
-    r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", ssh_key(), "-n", f"theia-vault-{PURPOSE}"],
+def ssh_sign(text: str, purpose: str = PURPOSE) -> str:
+    r = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", ssh_key(), "-n", f"theia-vault-{purpose}"],
                        input=text.encode(), capture_output=True)
     if r.returncode != 0:
         die("ssh-keygen could not sign with your key (a passphrase, an agent that does not hold it, a hardware "
@@ -132,20 +132,26 @@ def validate(pub: Path, signed: Path) -> None:
         die(f"the update tool refuses the signed file ({said[-1] if said else r.returncode}): nothing was written")
 
 
-def open_place(base: str, body: dict) -> dict:
-    """POST /vault/release-signature at the page: the second open place, which hands the signed request to the
-    signer and nothing else. The page is checked against the fleet's CA (a public file: THEIA_GS_CA, or the one
-    tools/operator-cert.sh keeps); no certificate of the caller is needed, so a build tool, which gets none,
-    signs here too. The signer's answer is checked below in any case."""
+def page_tls():
+    """The page's side of a call at one of its open places: it is checked against the fleet's CA (a public file:
+    THEIA_GS_CA, or the one tools/operator-cert.sh keeps); no certificate of the caller is shown."""
     import ssl
-    import urllib.error
-    import urllib.request
     d = Path(os.environ.get("THEIA_FLEET_DIR") or Path.home() / ".config" / "theia-fleet")
     ca = os.environ.get("THEIA_GS_CA") or str(d / "ca.crt")
     if not os.path.isfile(ca):
         die(f"{ca} is missing: set THEIA_GS_CA to the fleet's CA certificate (a public file the fleet owner gives)")
     ctx = ssl.create_default_context(cafile=ca)
     ctx.verify_flags |= ssl.VERIFY_X509_STRICT
+    return ctx
+
+
+def open_place(base: str, body: dict) -> dict:
+    """POST /vault/release-signature at the page: the second open place, which hands the signed request to the
+    signer and nothing else. No certificate of the caller is needed, so a build tool, which gets none, signs here
+    too. The signer's answer is checked below in any case."""
+    import urllib.error
+    import urllib.request
+    ctx = page_tls()
     req = urllib.request.Request(base.rstrip("/") + "/vault/release-signature", data=json.dumps(body).encode(),
                                  method="POST", headers={"Content-Type": "application/json"})
     try:
@@ -159,7 +165,7 @@ def open_place(base: str, body: dict) -> dict:
             pass
         die(f"refused ({e.code}): {detail}")
     except urllib.error.URLError as e:
-        die(f"cannot reach {base} ({e.reason}), or it is not the fleet's page (checked against {ca})")
+        die(f"cannot reach {base} ({e.reason}), or it is not the fleet's page (checked against the CA file, THEIA_GS_CA)")
 
 
 def main(argv: list[str] | None = None) -> int:

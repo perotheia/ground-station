@@ -4,10 +4,12 @@ One directory (`~/fleet`), two compose projects (`fleet-mender`, `fleet-gs`), ev
 generated on the host into `~/fleet/secrets` (0700), nothing in git. Remove it all with the last section.
 
 **The ground station's two doors:** the page (`gs-web`, `GS_BIND:8088`) speaks TLS and passes nothing, page or
-call, without a verified certificate of the fleet with the role `operator` (`web/fleet-server.conf.in`); the one
-exception is the place where a listed person asks for their own certificate with a request that their SSH key
-signed (`POST /vault/person-certificate`, which goes to the signer and does nothing else). Only with a certificate
-does it add the API key to the call it proxies, and a key that a caller sends is dropped. Set `GS_BIND` to the
+call, without a verified certificate of the fleet with the role `operator` (`web/fleet-server.conf.in`). The
+exceptions are for a request that a listed person's or build tool's SSH key signed: for their own certificate
+(`POST /vault/person-certificate`) and for a release signature (`POST /vault/release-signature`), which go to the
+signer and do nothing else; and for a deed at the depot (`POST /asset-deed/store`, `/asset-deed/state`), which goes
+on to the API when the signer has said that it is good. For nothing else does the page add the API key to a call
+without a certificate, and a key that a caller sends is dropped. Set `GS_BIND` to the
 host's address in the fleet zone (`GS_BIND=$TS_IP` in `.env`, then `docker compose up -d gs-web`) when people
 are to reach the page from their own machines; `gs-web` refuses to start on `0.0.0.0`. The host's door (`gs-api`,
 `127.0.0.1:8090`) asks for the API key and is for what acts at this host: the host tools, a run driven from
@@ -144,7 +146,12 @@ dc exec -T gs-vault vaultctl tool-add main <tool-name> --role release --names 'v
 #    nothing else, one key, no certificate. The vault refuses a tool in a production fleet (or one of no
 #    kind), and the signer checks the kind again at each release. Whoever takes over the build machine can
 #    have a development release signed (Security-Model U2): production boards trust nothing of a development
-#    fleet. A new key: tool-remove, then tool-add.  Gone: dc exec gs-vault vaultctl tool-remove main <tool-name>
+#    fleet.
+#    A tool that builds plugins or maps also brings them to the depot by itself, with the same key: list it with
+#    --names 'ivx-plugin-*' --names 'maps-20[0-9]*', and it runs theia-depot's tools/asset.py publish (its
+#    docs/depot.md, "A build tool"). It may store and set a trial for units by name; to release, to withdraw and
+#    to delete stay with people.
+#    A new key: tool-remove, then tool-add.  Gone: dc exec gs-vault vaultctl tool-remove main <tool-name>
 #    A person taken off the list gets no new certificate, but the one they hold lasts up to 7 days. When
 #    someone leaves in a hurry, strike it as well: its serial is in `vaultctl log main`, and
 #      dc exec gs-vault vaultctl strike main <serial> --why "..."
@@ -348,6 +355,10 @@ dc up -d gs-s3 gs-api gs-web gs-depot
 What stops: `gs-s3` for half a minute (a board that loads a runtime just then tries again), `gs-api` and the page for some
 seconds, so no roll-out is to be started just then. `gs-vault`, `colony-api` and the Mender server go on. Then the
 lines of "Checks", and `dc logs gs-api | grep buckets` shows that it made `theia-depot`.
+
+**Who may bring something there:** an operator with their certificate (everything); who holds the role `release`, a person,
+with their SSH key alone (store, trial, release, withdraw); a development fleet's build tool (step 3, BUILD TOOL: store and
+trial). Every one of these deeds is in the asset's history with the name, and those by SSH key are in the vault's log too.
 
 **Another key for the depot:** a new `s3_depot_secret`, the line in `.env`, then `dc up -d --force-recreate gs-s3 gs-depot`.
 (Compose does not see by itself that the store's configuration has another text.)

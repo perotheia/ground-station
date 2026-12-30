@@ -11,4 +11,5 @@
 !fleet-server.conf.in
 !gs-ask-the-signer.conf
 !gs-ask-the-signer-station.conf
+!gs-ask-the-signer-deed.conf
 !10-door-guard.sh

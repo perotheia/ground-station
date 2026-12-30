@@ -4,4 +4,5 @@ etc/nginx/templates/default.conf.template
 etc/nginx/fleet-server.conf.in
 etc/nginx/gs-ask-the-signer.conf
 etc/nginx/gs-ask-the-signer-station.conf
+etc/nginx/gs-ask-the-signer-deed.conf
 docker-entrypoint.d/10-door-guard.sh

@@ -133,6 +133,21 @@ def person_request(keyfile: Path, fleet: str, name: str, csr_pem: str, **fields)
     return {"text": text, "signature": sig}
 
 
+def deed(keyfile: Path, fleet: str, name: str, deed: str = "state", namespace: str = "asset-deed", **fields) -> str:
+    """X-GS-Deed as theia-depot's tools/asset.py makes it: the signed text of a deed at the depot, and its SSH signature."""
+    import base64
+    import json
+    import secrets
+    import subprocess
+    import time
+    text = json.dumps({"purpose": "asset-deed", "fleet": fleet, "time": int(time.time()), "nonce": secrets.token_urlsafe(18), "name": name,
+                       "deed": deed, "place": "plugin/lamp/1.0.0/x86_64", "artifact": "ivx-plugin-lamp-1.0.0", "state": "trial",
+                       "units": ["car-d"], **fields})
+    sig = subprocess.run(["ssh-keygen", "-Y", "sign", "-f", str(keyfile), "-n", f"theia-vault-{namespace}"],
+                         input=text.encode(), capture_output=True, check=True).stdout.decode()
+    return base64.b64encode(json.dumps({"text": text, "signature": sig}).encode()).decode()
+
+
 def person_cert(tmp: Path, name: str, role: str = "operator", fleet: str = "main", roles=None) -> dict:
     """The whole way of a person, at the signer: listed by the fleet owner with a new SSH key, then their own
     certificate for a request signed with it. Returns the signer's answer plus `key_pem`, the certificate's key."""

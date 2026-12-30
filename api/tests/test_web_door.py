@@ -177,6 +177,7 @@ def _door_args(tls: Path | None, bind: str | None = "127.0.0.1", rate: str = "")
             "-v", f"{WEB / 'fleet-server.conf.in'}:/etc/nginx/fleet-server.conf.in:ro",
             "-v", f"{WEB / 'gs-ask-the-signer.conf'}:/etc/nginx/gs-ask-the-signer.conf:ro",
             "-v", f"{WEB / 'gs-ask-the-signer-station.conf'}:/etc/nginx/gs-ask-the-signer-station.conf:ro",
+            "-v", f"{WEB / 'gs-ask-the-signer-deed.conf'}:/etc/nginx/gs-ask-the-signer-deed.conf:ro",
             "-v", f"{WEB / '10-door-guard.sh'}:/docker-entrypoint.d/10-door-guard.sh:ro"]
     if bind is not None:
         args += ["-e", f"GS_BIND={bind}"]
@@ -461,8 +462,9 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     block = (WEB / "fleet-server.conf.in").read_text()
     places = re.findall(r"^    location\s+([^{]+?)\s*\{(.*?)^    \}", block, re.M | re.S)
     serving = {name: body for name, body in places if not name.startswith("@")}
-    assert sorted(serving) == ["/", "/api/", "= /_who", "= /_who_station", "= /api/assets", "= /api/pki/board-certificate",
-                               "= /api/pki/update-key", "= /api/rigs", "= /vault/person-certificate", "= /vault/release-signature"]
+    assert sorted(serving) == ["/", "/api/", "= /_deed", "= /_who", "= /_who_station", "= /api/assets", "= /api/pki/board-certificate",
+                               "= /api/pki/update-key", "= /api/rigs", "= /asset-deed/state", "= /asset-deed/store",
+                               "= /vault/person-certificate", "= /vault/release-signature"]
     assert "internal;" in serving.pop("= /_who") and "roles=operator;" in block
     station = serving.pop("= /_who_station")
     assert "internal;" in station and re.findall(r"proxy_pass\s+(\S+);", station) == ["http://gs-vault:8080/v1/check?roles=operator,station"]
@@ -494,6 +496,18 @@ def test_every_place_of_the_page_that_serves_something_asks_the_signer_first():
     for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", "client_max_body_size 256k;",
                  'proxy_set_header X-GS-Fleet "@FLEET@";', 'proxy_set_header X-GS-Key "";', 'proxy_set_header X-Client-Cert "";'):
         assert line in released, line
+    # the third and the fourth: the signer is asked about the signed deed, and the API gets its answer and the deed
+    question = serving.pop("= /_deed")
+    assert "internal;" in question and re.findall(r"proxy_pass\s+(\S+);", question) == ["http://gs-vault:8080/v1/asset-deed"]
+    assert 'proxy_set_header X-GS-Fleet "@FLEET@";' in question and "proxy_pass_request_body off;" in question
+    assert lines("gs-ask-the-signer-deed.conf")[0] == "auth_request     /_deed;"
+    for what, size in (("store", "4g"), ("state", "1k")):
+        loc = serving.pop(f"= /asset-deed/{what}")
+        assert re.findall(r"proxy_pass\s+(\S+);", loc) == [f"http://gs-api:8080/api/asset-deed/{what}"]
+        for line in ("if ($request_method != POST) { return 405; }", "limit_req zone=gs_person", f"client_max_body_size {size};",
+                     "include /etc/nginx/gs-ask-the-signer-deed.conf;", 'proxy_set_header X-GS-Door "page";', "proxy_set_header X-GS-Fleet $gs_fleet;",
+                     "proxy_set_header X-GS-Caller $gs_caller;", "proxy_set_header X-GS-Role $gs_role;", "proxy_set_header X-GS-Deed $http_x_gs_deed;"):
+            assert line in loc, (what, line)
     # the depot's uploads: the door of /api/ in everything but the size of the body
     upload = serving["= /api/assets"]
     heads = lambda b: sorted(re.findall(r"proxy_set_header\s+(.+?);", b))  # noqa: E731
@@ -1016,3 +1030,58 @@ def test_release_sign_tool_signs_through_the_page_without_a_certificate(door, re
     assert r.returncode != 0 and "only in a development fleet" in r.stderr, r.stderr
     with tarfile.open(g) as t:
         assert "manifest.sig" not in t.getnames()
+
+
+# ── the third and the fourth open place: a deed at the depot ───────────────────────────────────────────────
+
+DEV = "another-fleet.gs.fleet.theia"
+
+
+def _deed(releasers, who: str = "tool", fleet: str = "another-fleet", name: str = "builder", **over) -> str:
+    from vaulthelp import deed
+    return deed(releasers[who], fleet, name, **{"artifact": "app-1.0-arm64", **over})
+
+
+def test_a_signed_deed_is_led_on_to_the_api_with_the_signers_answer(door, releasers):
+    more = {"X-GS-Fleet": "ours", "X-GS-Caller": "alice", "X-GS-Role": "operator", "X-GS-Door": "", "X-GS-Key": "mine"}
+    deed = _deed(releasers)
+    status, answer = _send(door, "POST", "/asset-deed/state", b"", sni=DEV, headers={"X-GS-Deed": deed, **more})
+    assert status == 200, answer
+    assert json.loads(answer) == {"key": DOOR_KEY, "uri": "/api/asset-deed/state", "door": "page", "caller": "builder", "fleet": "another-fleet", "role": "tool"}
+    status, answer = _send(door, "POST", "/asset-deed/state", b"", sni=DEV, headers={"X-GS-Deed": deed})       # a second time
+    assert status == 403 and json.loads(answer)["detail"], answer
+    big = {"deed": "store", "about_sha256": "a" * 64, "signed": {"size": 1, "sha256": "b" * 64}, "blob": None, "older": False}
+    status, answer = _send(door, "POST", "/asset-deed/store", b"x" * 3_000_000, headers={"X-GS-Deed": _deed(releasers, "rel", "ours", "rel", **big)})
+    assert status == 200 and json.loads(answer)["role"] == "release", answer
+
+
+def test_of_an_upload_without_a_good_deed_not_a_byte_is_waited_for(door, releasers):
+    """It says that 3 GiB will come and sends none: the no is there with the signer's reason (nginx keeps the line for 5 s more,
+    and what comes then it throws away; for a body it would wait 60)."""
+    for deed, sni, why in ((lambda: "", None, "X-GS-Deed"), (lambda: "x", None, "X-GS-Deed"), (lambda: _deed(releasers), None, "another fleet"),
+                              (lambda: _deed(releasers, state="released", units=[]), DEV, "a build tool may set"),
+                              (lambda: _deed(releasers, "sneak", "ours", "sneak"), None, "only to a development fleet"),
+                              (lambda: _deed(releasers, artifact="other-1"), DEV, "may bring only what it may sign")):
+        for path in ("/asset-deed/store", "/asset-deed/state"):
+            began = time.time()
+            status, answer = _send(door, "POST", path, None, sni=sni, headers={"X-GS-Deed": deed(), "Content-Length": str(3 << 30 if path.endswith("store") else 100)})
+            assert status == 403 and why in json.loads(answer)["detail"] and time.time() - began < 20, (path, status, answer)
+
+
+def test_the_places_for_a_deed_open_nothing_else(door, releasers):
+    for path in ("/asset-deed/store", "/asset-deed/state"):
+        for method in ("GET", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS"):
+            assert _send(door, method, path)[0] == 405, (method, path)
+    good = {"X-GS-Deed": _deed(releasers)}
+    for path in ("/_deed", "/asset-deed", "/asset-deed/", "/asset-deed/state/", "/asset-deed/delete", "/asset-deed/state%0a", "/api/asset-deed/state",
+                 "/ASSET-DEED/state", "/asset-deed/state/../../api/fleet", "/api/assets"):
+        status, answer = _send(door, "POST", path, b"", sni=DEV, headers=good)
+        assert status in (403, 404) and DOOR_KEY not in answer, (path, status, answer)
+    assert _send(door, "POST", "/asset-deed/state", b"x" * 2000, sni=DEV, headers=good)[0] == 413
+    # a certificate opens nothing here: it is the deed that counts
+    status, answer = _send(door, "POST", "/asset-deed/state", b"", who=door["ours"]["operator"])
+    assert status == 403 and "X-GS-Deed" in answer
+    while (got := _send(door, "POST", "/asset-deed/state", b"", headers=good, port="shut_port"))[0] == 429:
+        time.sleep(1)                                                     # another case has just asked this door too often
+    status, answer = got
+    assert status == 503 and "signer" in answer, answer

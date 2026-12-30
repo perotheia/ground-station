@@ -705,10 +705,19 @@ def test_a_call_by_the_page_that_names_no_fleet_is_refused(station):
     assert r.status_code == 403 and "did not say for which fleet" in r.json()["detail"]
     assert c.get("/api/devices", headers=_page("no-such-fleet")).json()["devices"] == []
     # nor one that names no role, or a role the page lets in nowhere
-    for role in (None, "", "rig", "gs", "service", "release", "Operator"):
+    for role in (None, "", "rig", "gs", "service", "Operator"):
         headers = {k: v for k, v in _page(MAIN).items() if k != "X-GS-Role"} | ({} if role is None else {"X-GS-Role": role})
         r = c.get("/api/devices", headers=headers)
         assert r.status_code == 403 and "with which role" in r.json()["detail"], (role, r.text)
+    # who came by a signed deed at the depot is let in there and nowhere else, and nobody else is let in there
+    for role in ("release", "tool"):
+        for method, path in (("GET", "/api/devices"), ("GET", "/api/assets"), ("POST", "/api/assets"),
+                             ("POST", "/api/assets/plugin/lamp/1.0.0/x86_64/state"), ("DELETE", "/api/assets/plugin/lamp/1.0.0/x86_64")):
+            r = c.request(method, path, headers=_page(MAIN) | {"X-GS-Role": role})
+            assert r.status_code == 403 and "opens its own two calls" in r.json()["detail"], (role, path, r.text)
+    for role in ("operator", "station"):
+        r = c.post("/api/asset-deed/state", headers=_page(MAIN) | {"X-GS-Role": role})
+        assert r.status_code == 403, (role, r.text)
 
 
 def test_a_stations_certificate_opens_the_calls_that_provision_and_nothing_else(station, colony):
