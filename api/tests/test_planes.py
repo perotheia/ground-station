@@ -46,7 +46,7 @@ def plane(monkeypatch, wire):
     from gs_api import clients
     from gs_api.routers import deployments, planes
     pc = clients.PlaneClient.__new__(clients.PlaneClient)
-    pc._runtime, pc._swp, pc._roles, pc._dists, pc._rollouts = names = ["runtime", "swp", "roles", "dists", "rollouts"]
+    pc._runtime, pc._swp, pc._roles, pc._dists, pc._rollouts, pc._depot = names = ["runtime", "swp", "roles", "dists", "rollouts", "theia-depot"]
     pc._s3 = Store({n: {} for n in names})
     for mod in (clients, deployments, planes):
         monkeypatch.setattr(mod, "plane_client", lambda _s: pc)
@@ -84,7 +84,7 @@ def test_missing_buckets_are_made_when_the_store_answers(plane, monkeypatch):
     pc._s3.refuse = True
     monkeypatch.setattr("time.sleep", lambda _s: setattr(pc._s3, "refuse", False))   # it answers a little later
     app._make_buckets()
-    assert set(pc._s3.buckets) == {"runtime", "swp", "roles", "dists", "rollouts"} and "keep" in pc._s3.buckets["runtime"]
+    assert set(pc._s3.buckets) == {"runtime", "swp", "roles", "dists", "rollouts", "theia-depot"} and "keep" in pc._s3.buckets["runtime"]
 
 
 def test_a_waiting_device_is_put_away_and_no_other(wire, mender, monkeypatch):

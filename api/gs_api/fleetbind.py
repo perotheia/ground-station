@@ -8,7 +8,8 @@ included: the ground station SERVES a board only while its entry in the register
 
 The binding is made where a change LEAVES the API, not route by route: the three clients below are the only
 ways to the update server, to colony and to the station's store, and each of their changing calls asks here
-first. A new route cannot forget it, because it has no other way out.
+first. A new route cannot forget it, because it has no other way out. (The depot's assets are one fleet's each:
+their client is made for ONE fleet, the one `the_fleet` answers, and reaches no other; assetstore.py.)
 
     serve       a deployment, accepting a device, a provisioning or orchestrate run: the unit must be active
                 (a unit that is in no register yet may be BROUGHT IN: at the host, or by a person of the
@@ -114,7 +115,7 @@ def register() -> dict | None:
     r = vault_client.ask("GET", "/v1/units")
     if not r.get("fleets"):
         return None
-    return {"default": r.get("default"), "units": {u["unit"]: u for u in r["units"]}}
+    return {"default": r.get("default"), "fleets": r["fleets"], "units": {u["unit"]: u for u in r["units"]}}
 
 
 # The station's run that this request showed and the signer took (station_run below): the unit it is for.
@@ -194,6 +195,18 @@ def station() -> None:
     reg = register()
     if reg is not None and c.fleet != reg["default"]:
         raise _noted(Refused(STATION))
+
+
+def the_fleet(named: str = "") -> str:
+    """The ONE fleet whose own things this call is for (the depot's assets, assetstore.py). By the page it is the
+    person's, whatever they name; at the host's door the one the caller names, or the station's first."""
+    c, reg = CALLER.get(), register()
+    fleet = c.fleet if c is not None else named or (reg or {}).get("default") or ""
+    if reg is None or not fleet:
+        raise HTTPException(status_code=503, detail="no fleet is in the vault yet: a depot is a fleet's")
+    if fleet not in reg["fleets"]:
+        raise HTTPException(status_code=404, detail=f"this station has no fleet {fleet!r}")
+    return fleet
 
 
 def mine(units) -> set[str]:

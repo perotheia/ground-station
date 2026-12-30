@@ -101,6 +101,7 @@ class PlaneClient:
         self._roles = s.s3_roles_bucket
         self._dists = s.s3_distributions_bucket
         self._rollouts = s.s3_rollouts_bucket
+        self._depot = s.s3_depot_bucket         # made here with the others; what is in it: assetstore.py
 
     # ── per-device SWP verify key (the opt-in override of the fleet key) ────────
     # The Mender tag is the operator record of truth; we MIRROR it to the runtime
@@ -128,7 +129,7 @@ class PlaneClient:
     def make_buckets(self) -> list[str]:
         """Create the planes' buckets that are not there; the names of the new ones."""
         have = {b["Name"] for b in self._s3.list_buckets().get("Buckets", [])}
-        new = [b for b in (self._runtime, self._swp, self._roles, self._dists, self._rollouts) if b not in have]
+        new = [b for b in (self._runtime, self._swp, self._roles, self._dists, self._rollouts, self._depot) if b not in have]
         for b in new:
             self._s3.create_bucket(Bucket=b)
         return new

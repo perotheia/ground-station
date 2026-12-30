@@ -58,6 +58,14 @@ def kinds() -> dict[str, str]:
     return {f["fleet"]: f.get("kind", "") for f in vault_client.ask("GET", "/v1/fleets").get("fleets", [])}
 
 
+def ask_the_signer(fleet: str, artifact: str, parts: dict[str, bytes]) -> dict:
+    """Does this head hold with the fleet's release key or its spare, and is it the head of the update of this name?"""
+    return vault_client.ask("POST", "/v1/artifact-check", {
+        "fleet": fleet, "artifact": artifact,
+        **{n: base64.b64encode(parts[p]).decode() for n, p in (("version", "version"), ("manifest", "manifest"),
+                                                               ("manifest_sig", "manifest.sig"), ("header", "header.tar.gz"))}})
+
+
 def refuse_unsigned(m, artifact_name: str, fleets: set[str]) -> None:
     """Raises NotSigned unless every artifact named `artifact_name` holds with the release key (or the spare) of
     each fleet in `fleets` that is not of kind development. `m`: the update server's client, unbound."""
@@ -83,12 +91,8 @@ def refuse_unsigned(m, artifact_name: str, fleets: set[str]) -> None:
         for f in strict:
             key = (f, a["id"], msum)
             if key not in _KEPT:
-                body = {"fleet": f, "artifact": artifact_name,
-                        **{n: base64.b64encode(parts[p]).decode() for n, p in
-                           (("version", "version"), ("manifest", "manifest"), ("manifest_sig", "manifest.sig"),
-                            ("header", "header.tar.gz"))}}
                 try:
-                    ans = vault_client.ask("POST", "/v1/artifact-check", body)
+                    ans = ask_the_signer(f, artifact_name, parts)
                 except HTTPException as e:
                     if e.status_code not in (403, 404, 413, 422):
                         raise                            # the signer away: 503, nothing is sent
