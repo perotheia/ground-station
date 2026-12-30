@@ -20,7 +20,7 @@ different owners do not share a host.**
 | project | services | ports |
 |---|---|---|
 | `fleet-mender` | upstream Mender server **v4.1.5** as shipped (own traefik v3.7.15, SeaweedFS, mongo, nats), images pinned to the release | 443 on the addresses in `MENDER_BIND` (gateway, OUR certificate) |
-| `fleet-gs` | `gs-api` (FastAPI: devices, deployments, fleet PKI signer, fleet VPN keys), `gs-web` (UI + API proxy), `colony-api` (Ansible provision / orchestrate / cleanup), `gs-s3` (SeaweedFS 4.48 by digest: runtime / swp / roles / distributions / rollouts planes) | `GS_BIND:8088` (the page: TLS, an operator's certificate); `127.0.0.1:8090` (the host's door, with the key); S3 only through the gateway's TLS (`https://docker.mender.io/theia-*`) and `127.0.0.1:9000` |
+| `fleet-gs` | `gs-api` (FastAPI: devices, deployments, fleet PKI signer, fleet VPN keys), `gs-web` (UI + API proxy), `colony-api` (Ansible provision / orchestrate / cleanup), `gs-s3` (SeaweedFS 4.48 by digest: runtime / swp / roles / distributions / rollouts planes, and the depot's assets), `gs-depot` (what a car asks for plugins and maps; source: `theia-depot`) | `GS_BIND:8088` (the page: TLS, an operator's certificate); `127.0.0.1:8090` (the host's door, with the key); S3 only through the gateway's TLS (`https://docker.mender.io/theia-*`) and `127.0.0.1:9000`; the depot only through that gateway (`https://docker.mender.io/depot/*`) |
 
 ## Prerequisites
 Ubuntu 22.04+, Docker 25+ with compose v2, `git`, `openssl`, `curl`; nothing else on port 443 of the
@@ -34,7 +34,7 @@ that is not the fleet's own, do that.
 ## Install
 ```sh
 mkdir -p ~/fleet/secrets && chmod 700 ~/fleet ~/fleet/secrets && cd ~/fleet
-git clone https://github.com/perotheia/ground-station.git && git clone https://github.com/perotheia/colony.git
+for r in ground-station colony theia-depot; do git clone https://github.com/perotheia/$r.git; done
 TS_IP=<this host's fleet-tailnet IPv4>
 
 # 1. Mender server (clones upstream at the pinned tag, replaces upstream's public demo TLS key pair with
@@ -50,10 +50,10 @@ MENDER_SERVER_DIR=~/fleet/mender-server ground-station/mender/server/up.sh token
 
 # 2. secrets + the GS environment
 (umask 077; ssh-keygen -q -t ed25519 -N "" -C fleet-gs@$(hostname) -f secrets/fleet_ssh
- for s in s3_secret gs_api_key colony_api_key; do openssl rand -hex 24 > secrets/$s; done
+ for s in s3_secret s3_depot_secret gs_api_key colony_api_key; do openssl rand -hex 24 > secrets/$s; done
  mkdir -p secrets/swp-signing web-tls theia-ws)                  # web-tls: the page's certificates
-# Three services run as users of their own, by number: the signer 10501, gs-api 10502, colony-api 10503
-# (GS_VAULT_UID, GS_API_UID, COLONY_API_UID to change them). What each must read belongs to its number.
+# Four services run as users of their own, by number: the signer 10501, gs-api 10502, colony-api 10503, gs-depot 10504
+# (GS_VAULT_UID, GS_API_UID, COLONY_API_UID, GS_DEPOT_UID to change them). What each must read belongs to its number.
 # The security vault is /security-vault on this host, made by root, the signer's alone; no other service
 # mounts it. A production fleet's vault is not on a machine that developers use (security model, A8).
 sudo install -d -m 0700 -o 10501 -g 10501 /security-vault && sudo chown 10501:10501 web-tls
@@ -76,6 +76,10 @@ S3_ENDPOINT=http://gs-s3:9000
 THEIA_S3_ENDPOINT=http://gs-s3:9000
 S3_ACCESS_KEY=theia-gs
 S3_SECRET_KEY=$(cat secrets/s3_secret)
+COMPOSE_PROFILES=depot
+DEPOT_DIR=$HOME/fleet/theia-depot
+S3_DEPOT_ACCESS_KEY=theia-depot
+S3_DEPOT_SECRET_KEY=$(cat secrets/s3_depot_secret)
 GS_API_KEY=$(cat secrets/gs_api_key)
 COLONY_API_KEY=$(cat secrets/colony_api_key)
 COLONY_DIR=$HOME/fleet/colony
@@ -261,6 +265,7 @@ code http://127.0.0.1:8090/api/devices                                 # 401: th
 code -K <(printf 'header = "X-GS-Key: %s"\n' "$(cat secrets/gs_api_key)") http://127.0.0.1:8090/api/devices   # 200
 gw() { code --cacert $CA --resolve docker.mender.io:443:$TS_IP https://docker.mender.io/$1; }
 gw theia-runtime/; gw theia-runtime/provisioning/artifact-verify-key.pem; gw theia-swp/                              # 200 200 403
+gw depot/healthz; gw 'depot/v1/catalog?kind=plugin'; gw theia-depot/   # 200 401 403: the depot is up, serves no stranger, and its bucket is closed
 docker ps --format '{{.Ports}}' | grep -oE '[0-9.]+:[0-9]+->' | sort -u   # 443 on MENDER_BIND, 8088 on GS_BIND, 8090 and 9000 on 127.0.0.1
 ```
 And from another machine of the host's local network: neither 80, 443, 8088, 8090 nor 9000 answers on the host's address there.
@@ -310,6 +315,50 @@ move --finish
 ```
 The boards notice nothing: the CA and the release key are the same. A fleet CA from before keeps its end
 date, which `vaultctl fleets` shows (`ca_not_after`); a new fleet's CA has no end.
+
+## The depot
+
+Plugins and maps for the fleets' cars: `gs-depot` offers them, `gs-api` (`/api/assets`) stores them, `gs-s3` keeps them in the
+bucket `theia-depot`. How it is used: `docs/depot.md` of the repository `theia-depot`, whose checkout the service is built from.
+**A new station has it by the steps above** (the clone, `s3_depot_secret` and the four lines from `COMPOSE_PROFILES` on in
+`.env`). A station whose `.env` has none of them starts and works as before, without `gs-depot`.
+
+Each fleet's assets are copies of its own, so the disk holds a map once for every fleet that has it. While one is stored it
+lies there twice more for a moment: the API refuses an upload (507) that would leave less than 1 GiB free.
+
+**A station from before the depot:**
+```sh
+cd ~/fleet && git clone https://github.com/perotheia/theia-depot.git
+git -C ground-station rev-parse HEAD > before-depot && git -C ground-station pull --ff-only
+(umask 077; openssl rand -hex 24 > secrets/s3_depot_secret
+ cp -p ground-station/.env secrets/env.before-depot
+ cat >> ground-station/.env <<ENV
+COMPOSE_PROFILES=depot
+DEPOT_DIR=$HOME/fleet/theia-depot
+S3_DEPOT_ACCESS_KEY=theia-depot
+S3_DEPOT_SECRET_KEY=$(cat secrets/s3_depot_secret)
+ENV
+)
+cd ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+dc build gs-api gs-web gs-depot                    # nothing stops while they are built
+dc up -d gs-s3 gs-api gs-web gs-depot
+```
+What stops: `gs-s3` for half a minute (a board that loads a runtime just then tries again), `gs-api` and the page for some
+seconds, so no roll-out is to be started just then. `gs-vault`, `colony-api` and the Mender server go on. Then the
+lines of "Checks", and `dc logs gs-api | grep buckets` shows that it made `theia-depot`.
+
+**Another key for the depot:** a new `s3_depot_secret`, the line in `.env`, then `dc up -d --force-recreate gs-s3 gs-depot`.
+(Compose does not see by itself that the store's configuration has another text.)
+
+**The way back:** cars keep what they have, and are offered nothing new.
+```sh
+cd ~/fleet/ground-station && dc() { docker compose -f docker-compose.yml "$@"; }
+dc rm -sf gs-depot                                 # only this: the depot is off, all else stays as it is
+# or all of it, to the code from before:
+cp -p ../secrets/env.before-depot .env && git checkout "$(cat ../before-depot)" && dc up -d --build gs-s3 gs-api gs-web
+```
+The bucket stays, and nothing of the code from before looks at it. To have its room back, delete the assets first
+(`tools/asset.py`), while the depot is still there.
 
 ## Day to day
 - **Publish a runtime** (from a theia checkout, e.g. the AI-64: `--config=ai64`):

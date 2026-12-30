@@ -34,8 +34,9 @@ sibling **`colony`** repo; this repo is *operations & monitoring*.
 
 | Dir | What | Origin |
 | --- | --- | --- |
-| `docker-compose.yml` | the ground station's four services: `gs-s3` (SeaweedFS: the runtime / swp / roles / distributions / rollouts planes), `gs-api`, `colony-api`, `gs-web`; it joins the Mender server's network | NEW |
+| `docker-compose.yml` | the ground station's services: `gs-s3` (SeaweedFS: the runtime / swp / roles / distributions / rollouts planes, and the depot's assets), `gs-api`, `gs-vault` (the signer), `colony-api`, `gs-web`, `gs-depot`; it joins the Mender server's network | NEW |
 | `api/` | `gs-api` — the FastAPI backend of the operator surface (devices, deployments, planes, rollouts, the fleet PKI signer, fleet VPN keys); see [api/README.md](api/README.md) | NEW |
+| [`theia-depot`](https://github.com/perotheia/theia-depot) (a repository of its own) | `gs-depot`, the depot's door for cars: the plugins and maps that a fleet offers them; and `tools/asset.py`, which publishes one. Here is `gs-api`'s part, `/api/assets` | NEW |
 | `web/` | `gs-web` — the operator UI (a React SPA served by nginx, which proxies `/api` to `gs-api`) | NEW |
 | `tools/` | `s3-init.sh` (make missing buckets; gs-api does it at its start), `operator-cert.sh` (a listed person's own certificate, by their SSH key), `release-sign.py` (have an update signed with the fleet's release key, for a person with the role release), `swp-publish.sh` (build, have signed and upload an application SWP), `gs.py` (scriptable client of the GS API), `mender_check.py` (ask Mender directly whether a GS action landed) | NEW |
 | `contrib/` | `mcp_gs.py` — an MCP server over the GS API; see [contrib/README.md](contrib/README.md) | NEW |
