@@ -6,7 +6,7 @@
 # here at the tag. How a station takes one, checks it and goes back: docs/INSTALL-FLEET-HOST.md, "Released images".
 # colony-api is not here: it belongs to the repository colony, and is built from its checkout.
 services:
-  gs-api: {build: !reset null, image: "${NOT_YET:?no release of gs-api is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
-  gs-vault: {build: !reset null, image: "${NOT_YET:?no release of gs-vault is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
-  gs-web: {build: !reset null, image: "${NOT_YET:?no release of gs-web is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
+  gs-api: {build: !reset null, image: "ghcr.io/perotheia/gs-api:0.4.0@sha256:61a5b201f15913e100f28574a25cca2314bc7ba4bc46c52b1dc437276ecd520e"}
+  gs-vault: {build: !reset null, image: "ghcr.io/perotheia/gs-vault:0.4.0@sha256:875c6f8ff193e9daf314701e139d4d36d034beeeb0f0476a4a7fb65db850719d"}
+  gs-web: {build: !reset null, image: "ghcr.io/perotheia/gs-web:0.4.0@sha256:011c30821ba0e75822a8244d7d7c8cffd024aa1bc6d7051014adf2c39db7862b"}
   gs-depot: {build: !reset null, image: "ghcr.io/perotheia/gs-depot:0.1.0@sha256:bf787c86024f838d1d62c19170ba8f57b528dc6ca85076777d010ca4d7f5446f"}
