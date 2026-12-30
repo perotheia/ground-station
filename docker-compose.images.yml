@@ -9,4 +9,4 @@ services:
   gs-api: {build: !reset null, image: "${NOT_YET:?no release of gs-api is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
   gs-vault: {build: !reset null, image: "${NOT_YET:?no release of gs-vault is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
   gs-web: {build: !reset null, image: "${NOT_YET:?no release of gs-web is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
-  gs-depot: {build: !reset null, image: "${NOT_YET:?no release of gs-depot is written here yet; build from the checkout, COMPOSE_FILE=docker-compose.yml}"}
+  gs-depot: {build: !reset null, image: "ghcr.io/perotheia/gs-depot:0.1.0@sha256:bf787c86024f838d1d62c19170ba8f57b528dc6ca85076777d010ca4d7f5446f"}
