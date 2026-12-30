@@ -236,6 +236,8 @@ services:
       MENDER_SERVER_HOST: "${MENDER_RIG_HOST:-docker.mender.io}"
       MENDER_SERVER_IP: "${MENDER_RIG_IP:-}"
       MENDER_SERVER_CA: /run/mender-server-ca.crt
+      # the rigs' login where the operator names none
+      COLONY_SSH_USER: "${COLONY_SSH_USER:-rigadmin}"
       # API key gating the mutating routes (same pattern as gs-api).
       COLONY_API_KEY: "${COLONY_API_KEY:?set COLONY_API_KEY in .env (openssl rand -hex 24)}"
     networks:
